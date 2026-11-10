@@ -32,7 +32,8 @@ so explain each step in plain language and do the typing for them wherever the r
    levels, position sizes, or timing. If they want to automate rules, implement exactly the rules
    they specify, as parameters they control, defaulting to the Practice Account. Don't describe any
    code as profitable or likely to make money.
-5. **Keep user data out of git.** `.env`, `charts/`, and `journal/` are git-ignored; keep it that way.
+5. **Keep user data out of git.** `.env`, `charts/`, `journal/`, `recordings/`, exported CSV files,
+   and the user's own indicator plugins in `dashboard/indicators_ext/` are git-ignored; keep it that way.
 
 ## First-time setup
 
