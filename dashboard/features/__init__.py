@@ -22,8 +22,11 @@ A feature is a plain module. Everything is optional:
     async def start(session): ...       # after hubs are connected and the first subscriptions are up
     async def stop(session): ...        # on shutdown (best effort)
     def snapshot(session) -> dict: ...  # merged into GET /api/state under snapshot["features"][NAME]
-    def order_entry_blocked(session) -> str | None   # a reason string blocks every order route (403) and
-                                        # makes /api/state report order_entry_allowed false with that reason
+    def order_entry_blocked(session) -> str | None   # a reason string blocks new orders (403) and makes
+                                        # /api/state report order_entry_allowed false with that reason.
+                                        # Cancel/close/flatten stay available unless BLOCKS_EXITS is True.
+    EXIT_ROUTES = {"/api/orders/flatten"}    # the ORDER_ROUTES that only reduce exposure
+    BLOCKS_EXITS = True                      # only for a mode with no real account behind it (replay)
 
 Rules every feature follows: never place, modify or cancel orders on its own initiative (only in
 response to an explicit user action, through the same guards as the ticket); never log request
@@ -144,19 +147,31 @@ def body_limit(modules: Iterable[ModuleType], path: str) -> int | None:
     return best
 
 
-def block_reason(modules: Iterable[ModuleType], session) -> str | None:
-    """The first reason any feature gives for blocking order entry (e.g. a user-set daily loss guard
-    that was hit, or replay mode), or None. A failing hook is ignored so it can never unblock by error
-    the other way round: it is treated as not blocking, and the error is printed once per call."""
+def block_reason(modules: Iterable[ModuleType], session, *, exits: bool = False) -> str | None:
+    """The first reason any feature gives for blocking orders, or None.
+
+    ``exits=False`` asks about routes that can open or add to a position (placing an order). Every
+    feature's ``order_entry_blocked`` hook applies, e.g. a user-set daily loss guard that was hit.
+
+    ``exits=True`` asks about routes that only reduce exposure (cancel an order, close a position,
+    flatten). A guard must never trap the trader in a position, so only features that set
+    ``BLOCKS_EXITS = True`` apply (replay mode, where there is no real account to act on).
+
+    The check fails closed: a hook that raises is treated as blocking, with a reason that names the
+    feature, so a bug in a guard can never let an order through.
+    """
     for module in modules:
         fn = getattr(module, "order_entry_blocked", None)
         if fn is None:
+            continue
+        if exits and getattr(module, "BLOCKS_EXITS", False) is not True:
             continue
         try:
             reason = fn(session)
         except Exception as exc:  # noqa: BLE001
             print(f"[dashboard] feature {name_of(module)} order_entry_blocked() failed: {type(exc).__name__}: {exc}", file=sys.stderr)
-            continue
+            return (f"The {name_of(module)} feature's order check failed, so orders are paused. "
+                    f"Restart the dashboard, or start it with --features none to run without it.")
         if reason:
             return str(reason)
     return None
@@ -167,4 +182,17 @@ def order_routes(modules: Iterable[ModuleType]) -> set[str]:
     out: set[str] = set()
     for module in modules:
         out.update(str(p) for p in getattr(module, "ORDER_ROUTES", ()) or ())
+    return out
+
+
+def exit_routes(modules: Iterable[ModuleType]) -> set[str]:
+    """The subset of a feature's ORDER_ROUTES that can only reduce exposure (cancel, close, flatten).
+
+    They keep the Practice-only + confirm guard but stay available while a loss or size guard has
+    paused new orders. A path listed here that is not also in ORDER_ROUTES is ignored.
+    """
+    out: set[str] = set()
+    for module in modules:
+        declared = {str(p) for p in getattr(module, "ORDER_ROUTES", ()) or ()}
+        out.update(str(p) for p in getattr(module, "EXIT_ROUTES", ()) or () if str(p) in declared)
     return out

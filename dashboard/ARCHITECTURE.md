@@ -15,8 +15,14 @@ and opens the browser. One page shows, for the selected account:
 - a working DOM (depth-of-market ladder) for the focused contract
 - open positions with unrealized P&L, open orders, today's fills, P&L tiles
 - an order ticket that can place orders, cancel open orders and close positions, **only on
-  accounts the API marks `simulated: true` and `canTrade: true`**, and only after a preflight
-  summary and a typed `yes` in the browser
+  accounts the API marks `simulated: true` and `canTrade: true`**. The trader confirms in the
+  browser (preflight summary and a typed `yes` by default; review-and-click and one-click are
+  Settings choices). The server enforces the page token, the account rule and `"confirm": "yes"`;
+  it cannot tell a person from a local program that sends the same request, so the token and
+  loopback binding protect against other websites and other computers, not against software
+  already running as the user
+- a trader-set loss or size guard pauses new orders only; cancel, close and flatten stay
+  available so a guard can never trap a position (`EXIT_ROUTES` in `server.py` and in features)
 
 Constraints that never change:
 
@@ -55,13 +61,6 @@ tests/test_dashboard_state.py
 tests/test_dashboard_orders.py
 tests/test_dashboard_server.py
 ```
-
-Owners during the build: indicators agent owns `indicators.py` + its test; state agent owns
-`state.py`, `orders.py` + their tests; server agent owns `app.py`, `server.py`, `cli.py`,
-`__main__.py`, `__init__.py`, `tools/dashboard.py` + server test; chart agent owns
-`index.html`, `style.css`, `app.js`, `chart.js`; dom agent owns `dom.js`, `ticket.js`.
-Do not edit files you do not own; if you need something from another module, code against the
-interface below and leave a `TODO(integration)` comment.
 
 ## Threading model
 

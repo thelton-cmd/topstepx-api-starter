@@ -9,6 +9,16 @@ recordings/
 *.ndjson.gz
 *.csv
 
+# Your own indicator plugins (written by hand or by the Pine converter). The ones the kit ships
+# are listed below; use `git add -f` if you want to version one of yours.
+dashboard/indicators_ext/*
+!dashboard/indicators_ext/__init__.py
+!dashboard/indicators_ext/atr.py
+!dashboard/indicators_ext/bollinger.py
+!dashboard/indicators_ext/donchian.py
+!dashboard/indicators_ext/rsi.py
+!dashboard/indicators_ext/sma.py
+
 # Local databases
 *.db
 

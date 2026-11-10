@@ -2,7 +2,8 @@
 
 Record the live data stream to a file, then replay it later at any speed. Replay is a practice and
 testing tool: it shows you what the dashboard (chart, ladder, tape, positions) did with data you
-already saw, and it works with no network. It is not advice about anything.
+already saw. Market data comes from the file, not the network (if a `.env` is present the dashboard
+still logs in at startup). It is not advice about anything.
 
 ## Record
 
@@ -18,8 +19,8 @@ already saw, and it works with no network. It is not advice about anything.
   the dashboard (Ctrl+C or `--seconds`), so a crash loses at most a second.
 - `--record` refuses to overwrite an existing file. While recording, the header shows `REC <path>`.
 - Tokens, API keys and passwords are never written. **The file does contain your account data**
-  (balances, positions, fills). Keep it private. `charts/` and `journal/` are git-ignored but a new
-  `recordings/` folder is not, so add it to `.gitignore` before you commit.
+  (balances, positions, fills). Keep it private. `recordings/`, `*.ndjson` and `*.ndjson.gz` are git-ignored, like `charts/`
+  and `journal/`; a recording saved somewhere else under another name is not.
 
 ## Replay
 

@@ -38,6 +38,8 @@ CSS = "hotkeys.css"
 FLATTEN_PATH = "/api/positions/flatten"
 CANCEL_ALL_PATH = "/api/orders/cancel_all"
 ORDER_ROUTES = {FLATTEN_PATH, CANCEL_ALL_PATH}
+# Both only reduce exposure, so they stay available while a loss or size guard pauses new orders.
+EXIT_ROUTES = {FLATTEN_PATH, CANCEL_ALL_PATH}
 
 
 def _account(session, body: dict) -> dict:

@@ -125,10 +125,13 @@ def test_rsi_by_hand():
     out = series_by_id(indicator_plugins.run(plugin("rsi"), closes([1, 2, 3, 2, 3]), {"length": 2}))
     assert values(out["rsi"]) == pytest.approx([100.0, 50.0, 75.0])
     assert times(out["rsi"]) == [180, 240, 300]
-    # The two reference lines sit at the user's levels over the same bars, dotted.
+    # No reference lines unless the user turns them on.
+    assert set(out) == {"rsi"}
+    out = series_by_id(indicator_plugins.run(plugin("rsi"), closes([1, 2, 3, 2, 3]), {"length": 2, "lines": True}))
+    # Turned on, they sit at the user's levels over the same bars, dotted.
     assert values(out["upper"]) == [70.0] * 3 and values(out["lower"]) == [30.0] * 3
     assert out["upper"]["line_style"] == "dotted" and times(out["lower"]) == times(out["rsi"])
-    custom = series_by_id(indicator_plugins.run(plugin("rsi"), closes([1, 2, 3, 2, 3]), {"length": 2, "upper": 80, "lower": 120}))
+    custom = series_by_id(indicator_plugins.run(plugin("rsi"), closes([1, 2, 3, 2, 3]), {"length": 2, "lines": True, "upper": 80, "lower": 120}))
     assert values(custom["upper"]) == [80.0] * 3 and values(custom["lower"]) == [100.0] * 3   # clamped to 0-100
     assert custom["upper"]["label"] == "Line 80"
     # Only losses -> 0.
@@ -346,7 +349,7 @@ def test_series_route_full_and_after(dash):
 
     # Pane plugins work the same way.
     status, rsi = get_json(dash, series_url("rsi", {"length": 3}))
-    assert status == 200 and rsi["overlay"] is False and [s["id"] for s in rsi["series"]] == ["rsi", "upper", "lower"]
+    assert status == 200 and rsi["overlay"] is False and [s["id"] for s in rsi["series"]] == ["rsi"]
 
 
 def test_series_route_errors(dash, temp_plugins):

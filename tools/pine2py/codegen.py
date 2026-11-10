@@ -1113,10 +1113,10 @@ class Generator:
         f = c.func
         if self.scope.kind != "global":
             self.error(f"{f}() cannot be used inside a function", c)
-        if f not in B.STRATEGY_ORDER_CALLS:
-            self.warn(f"{f}() is not converted (order logic is not converted) and was skipped", c)
-            return
-        got = self.bind(c, B.STRATEGY_ORDER_CALLS[f])
+        # Order logic is never converted or drawn: this tool turns indicators into chart plugins.
+        self.warn(f"{f}() is not converted (order logic is not converted) and was skipped", c)
+        return
+        got = self.bind(c, B.STRATEGY_ORDER_CALLS[f])  # noqa: unreachable, kept for reference
         kind = f.split(".", 1)[1]
         idnode = got.get("id")
         ident = self.try_const(idnode) if idnode is not None else None

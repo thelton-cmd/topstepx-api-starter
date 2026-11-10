@@ -2,8 +2,9 @@
 
 This is the API-mechanics half of order entry. Every parameter comes from the browser form
 exactly as the user typed it; nothing here chooses a side, a price, a size, a bracket distance
-or a time. The rules mirror examples/07_place_order_demo.py: explicit parameters, a preflight
-summary, and a typed "yes" (checked in server.py) before anything is sent.
+or a time. The rules mirror examples/07_place_order_demo.py: explicit parameters and a preflight
+summary. The page asks the trader to confirm (a typed "yes" by default); server.py requires the
+page token and ``"confirm": "yes"`` on every send.
 
 Orders are only ever sent to an account the API marks ``simulated: true`` (a Practice
 Account) that is also ``canTrade: true``. Funded/live accounts are refused here and again in

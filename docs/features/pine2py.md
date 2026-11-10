@@ -8,7 +8,7 @@ and nothing it draws is a recommendation.
 ## In the browser
 
 1. Open the dashboard and press **Pine Script** in the header.
-2. Paste your script, or pick an example (SMA cross, Bollinger Bands, RSI, Supertrend, a custom function
+2. Paste your script, or pick an example (Two SMAs, Bollinger Bands, RSI, Supertrend, a custom function
    with a tuple return, MACD).
 3. Press **Convert**. The Python code appears on the right. Notes list anything that was left out or
    approximated. A syntax error names the line and column and selects that line.
@@ -34,7 +34,7 @@ tuple returns), history like `close[1]`, the common `ta.*`, `math.*`, `color.*` 
 `plotshape`, `plotchar`, `plotarrow`, `hline`, `alertcondition`.
 
 Does not convert (you get a warning or an error that names the line): strategy orders (entries, exits,
-sizing and risk settings; only the conditions are drawn as markers), `fill`, `bgcolor`, `barcolor`,
+sizing and risk settings; these calls are skipped and nothing is drawn for them), `fill`, `bgcolor`, `barcolor`,
 drawing objects such as labels and lines, arrays, `request.security`, libraries and user-defined types.
 
 ## Things worth knowing

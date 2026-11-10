@@ -179,7 +179,8 @@ you). It shows, for the account you pick from a dropdown:
 - a candlestick + volume chart per watched contract (1500 five-minute bars by default) with a
   bar-size control (any number of seconds, minutes, hours or days, plus 1m/5m/15m/1h/1D buttons),
   a history count up to 5000 bars per load (scroll left and older bars load on demand, up to
-  20,000), and an Indicators menu with EMA, VWAP and Supertrend overlays you can toggle and configure
+  20,000), and an Indicators menu with EMA, VWAP and Supertrend overlays you can turn on and configure
+  (none is drawn until you do)
 - a live tick stream (tape) and a DOM you can trade from: click a bid size to buy or an ask size
   to sell at that price, see your working orders and position on the ladder (click an order to
   cancel), plus session volume at each price
@@ -213,7 +214,7 @@ in [`docs/features/`](docs/features/README.md).
 | **Indicator plugins + volume profile** (`indicators`) | Drop a Python file in `dashboard/indicators_ext/` and it appears in the Indicators menu with its parameters; ships SMA, Bollinger, RSI, ATR, Donchian; session and visible-range volume profiles on the chart. |
 | **Pine Script to Python** (`pine`) | Paste a Pine Script v5 indicator, get a Python plugin for the chart. Also `python -m tools.pine2py script.pine -o dashboard/indicators_ext/name.py`. Indicators only; order logic is not converted. |
 | **Record and replay** (`replay`) | `--record file.ndjson.gz` saves the live stream; `--replay file --speed 10` plays it back into the whole dashboard with transport controls. Order entry is disabled while replaying. |
-| **Alerts and guardrails** (`alerts`) | Price alerts you set (Alt+click the chart), fill notifications, sound and desktop notifications, and your own daily loss and contract limits that pause order entry on this dashboard. |
+| **Alerts and guardrails** (`alerts`) | Price alerts you set (Alt+click the chart), fill notifications, sound and desktop notifications, and your own daily loss and contract limits that pause new orders on this dashboard (cancel, close and flatten stay available). |
 | **Journal and session stats** (`journal`) | Fills paired into round trips, per-day and per-contract statistics, a weekday x hour heatmap, MFE/MAE from 1-minute bars, CSV export. Approximations from API data. |
 | **Prompt recipes** (`recipes`) | 25 copy-paste prompts for Claude Code that extend this dashboard and kit: charts, exports, alerts with your numbers, layout, API learning. |
 

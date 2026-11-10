@@ -228,28 +228,16 @@ def test_every_example_converts_and_runs(tmp_path):
 
 def test_sma_cross_matches_reference(tmp_path):
     result, s = build(example("sma_cross"), tmp_path)
-    assert result.overlay is True and result.title == "SMA cross"
+    assert result.overlay is True and result.title == "Two SMAs"
     fast, slow = sma_ref(CLOSES, 9), sma_ref(CLOSES, 21)
     assert_same_line(values(s["fast_sma"]), fast)
     assert_same_line(values(s["slow_sma"]), slow)
-    over, under = [], []
-    for i in range(1, len(CLOSES)):
-        if None in (fast[i], slow[i], fast[i - 1], slow[i - 1]):
-            continue
-        if fast[i] > slow[i] and fast[i - 1] <= slow[i - 1]:
-            over.append(CANDLES[i]["time"])
-        if fast[i] < slow[i] and fast[i - 1] >= slow[i - 1]:
-            under.append(CANDLES[i]["time"])
-    assert over and under
-    assert [p["time"] for p in s["fast_over_slow"]["points"]] == over
-    assert [p["time"] for p in s["fast_under_slow"]["points"]] == under
-    assert {p["text"] for p in s["fast_over_slow"]["points"]} == {"fast over slow"}
-    assert {p["text"] for p in s["fast_under_slow"]["points"]} == {"fast under slow"}
-    assert {p["position"] for p in s["fast_over_slow"]["points"]} == {"belowBar"}
+    # The shipped sample draws two lines and no markers.
+    assert set(s) == {"fast_sma", "slow_sma"}
 
 
 def test_sma_cross_parameters_change_the_result(tmp_path):
-    result, s = build(example("sma_cross"), tmp_path, {"fastLen": 5, "slowLen": 13, "src": "hl2"})
+    result, s = build(example("sma_cross"), tmp_path, {"fastLen": 5, "slowLen": 13, "src": "hl2"})  # two-SMA sample
     hl2 = [(c["high"] + c["low"]) / 2 for c in CANDLES]
     assert_same_line(values(s["fast_sma"]), sma_ref(hl2, 5))
     assert_same_line(values(s["slow_sma"]), sma_ref(hl2, 13))
@@ -498,11 +486,10 @@ plot(fast, "fast")
     result, s = build(src, tmp_path)
     assert "NOT" in result.code.splitlines()[1] and "order logic" in result.code.lower()
     assert any("order logic" in w and "not converted" in w for w in result.warnings)
-    assert s["long"]["type"] == "markers" and s["long_2"]["label"] == "Long (close)"
-    fast, slow = sma_ref(CLOSES, 5), sma_ref(CLOSES, 10)
-    want = [CANDLES[i]["time"] for i in range(1, len(CLOSES))
-            if None not in (fast[i - 1], slow[i - 1]) and fast[i] > slow[i] and fast[i - 1] <= slow[i - 1]]
-    assert [p["time"] for p in s["long"]["points"]] == want
+    # Order calls are skipped and nothing is drawn for them; the script's own plot still converts.
+    assert set(s) == {"fast"} and s["fast"]["type"] == "line"
+    assert all(series["type"] != "markers" for series in s.values())
+    assert any("strategy.entry()" in w for w in result.warnings) and any("strategy.close()" in w for w in result.warnings)
 
 
 def test_version_4_names_work(tmp_path):

@@ -26,10 +26,11 @@ dev = [
 Repository = "https://github.com/thelton-cmd/topstepx-api-starter"
 
 [tool.setuptools.packages.find]
-include = ["topstepx*", "dashboard*"]
+include = ["topstepx*", "dashboard*", "tools*"]
 
 [tool.setuptools.package-data]
-dashboard = ["static/*", "static/features/*", "*.md"]
+dashboard = ["static/*", "static/features/*", "static/vendor/*", "*.md"]
+tools = ["pine2py/examples/*.pine", "pine2py/*.md"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

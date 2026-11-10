@@ -149,9 +149,84 @@ def test_feature_can_block_order_entry_with_a_reason(dash):
     assert status == 403 and as_json(body) == {"ok": False, "error": blocker["reason"]}
     blocker["reason"] = None
     assert dash.post("/api/orders/preflight", ticket())[0] == 200
+
+
+def test_a_failing_order_check_blocks_new_orders_instead_of_allowing_them(dash):
+    from tests.test_dashboard_server import ticket
+
+    # Fail closed: a bug in a loss guard must never let an order through.
     broken = make_feature("broken", order_entry_blocked=lambda session: 1 / 0)
     install(dash.session, broken)
-    assert as_json(dash.get("/api/state")[1])["order_entry_allowed"] is True   # a failing hook never blocks
+    snap = as_json(dash.get("/api/state")[1])
+    assert snap["order_entry_allowed"] is False
+    assert "broken" in snap["order_entry_block"] and "--features none" in snap["order_entry_block"]
+    status, body, _ = dash.post("/api/orders/preflight", ticket())
+    assert status == 403 and "broken" in as_json(body)["error"]
+    status, body, _ = dash.post("/api/orders", dict(ticket(), confirm="yes"))
+    assert status == 403 and "broken" in as_json(body)["error"]
+    assert dash.session.client.place_calls == []
+
+
+def test_a_guard_pauses_new_orders_but_never_cancel_close_or_flatten(dash):
+    from tests.test_dashboard_server import ticket
+
+    calls = []
+    blocker = {"reason": "Your daily loss limit of 500.00 was reached; order entry is paused until you change it."}
+    guard = make_feature("guard", order_entry_blocked=lambda session: blocker["reason"])
+    exits = make_feature(
+        "exits",
+        ORDER_ROUTES={"/api/demo/flatten", "/api/demo/add"},
+        EXIT_ROUTES={"/api/demo/flatten", "/api/demo/not_an_order_route"},
+        routes=lambda session: {"POST": {
+            "/api/demo/flatten": lambda body: (calls.append("flatten") or (200, {"ok": True})),
+            "/api/demo/add": lambda body: (calls.append("add") or (200, {"ok": True})),
+        }},
+    )
+    install(dash.session, guard, exits)
+
+    snap = as_json(dash.get("/api/state")[1])
+    assert snap["order_entry_allowed"] is False and snap["exits_allowed"] is True
+
+    # New orders: paused, on the built-in route and on a feature's order route.
+    assert dash.post("/api/orders", dict(ticket(), confirm="yes"))[0] == 403
+    assert dash.post("/api/demo/add", {"confirm": "yes"})[0] == 403
+    assert dash.session.client.place_calls == [] and calls == []
+
+    # Exits: the guard does not apply. They still need the Practice Account and the confirm.
+    status, body, _ = dash.post("/api/orders/cancel", {"order_id": 9001, "confirm": "yes"})
+    assert blocker["reason"] not in body.decode("utf-8")
+    status, body, _ = dash.post("/api/positions/close", {"contract_id": ES.id, "confirm": "yes"})
+    assert blocker["reason"] not in body.decode("utf-8")
+    assert dash.post("/api/demo/flatten", {"confirm": "yes"})[0] == 200 and calls == ["flatten"]
+    status, body, _ = dash.post("/api/demo/flatten", {})
+    assert status == 403 and "confirm" in as_json(body)["error"]
+
+    # A path in EXIT_ROUTES that is not an order route gains nothing.
+    assert feature_registry.exit_routes([exits]) == {"/api/demo/flatten"}
+
+    # Read-only (funded/live) account: exits are refused like everything else.
+    from tests.test_dashboard_server import FUNDED
+    dash.session.state.select_account(FUNDED.id)
+    blocker["reason"] = None
+    snap = as_json(dash.get("/api/state")[1])
+    assert snap["order_entry_allowed"] is False and snap["exits_allowed"] is False
+    status, body, _ = dash.post("/api/demo/flatten", {"confirm": "yes"})
+    assert status == 403 and "Practice" in as_json(body)["error"] and calls == ["flatten"]
+
+
+def test_a_mode_with_no_real_account_blocks_exits_too(dash):
+    # Replay sets BLOCKS_EXITS: there is nothing real to cancel or close.
+    replay_like = make_feature("replaylike", BLOCKS_EXITS=True, order_entry_blocked=lambda session: "Replay mode.")
+    install(dash.session, replay_like)
+    snap = as_json(dash.get("/api/state")[1])
+    assert snap["order_entry_allowed"] is False and snap["exits_allowed"] is False
+    status, body, _ = dash.post("/api/orders/cancel", {"order_id": 9001, "confirm": "yes"})
+    assert status == 403 and as_json(body)["error"] == "Replay mode."
+    status, body, _ = dash.post("/api/positions/close", {"contract_id": ES.id, "confirm": "yes"})
+    assert status == 403 and as_json(body)["error"] == "Replay mode."
+
+    from dashboard.features import replay as replay_feature
+    assert replay_feature.BLOCKS_EXITS is True
 
 
 # -- indicator plugins --------------------------------------------------------------------

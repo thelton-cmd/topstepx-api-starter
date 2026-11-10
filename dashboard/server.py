@@ -46,6 +46,9 @@ CONTENT_TYPES = {
     ".ico": "image/x-icon",
 }
 ORDER_ROUTES = {"/api/orders", "/api/orders/preflight", "/api/orders/cancel", "/api/positions/close"}
+# Order routes that can only reduce exposure. A trader-set loss or size guard pauses new orders but
+# never these: being unable to cancel an order or close a position is the worse failure.
+EXIT_ROUTES = {"/api/orders/cancel", "/api/positions/close"}
 VOLUME_UP, VOLUME_DOWN = "#26a69a66", "#ef535066"
 
 
@@ -86,15 +89,22 @@ def state_snapshot(session) -> dict:
             extras[feature_registry.name_of(module)] = {"error": f"{type(exc).__name__}: {exc}"}
     if extras:
         snap["features"] = extras
-    reason = feature_registry.block_reason(getattr(session, "features", None) or [], session)
+    practice = snap.get("order_entry_allowed") is True
+    reason = feature_block_reason(session)
     if reason:
         snap["order_entry_allowed"] = False
         snap["order_entry_block"] = reason
+    # Cancel, close and flatten: same Practice-only rule, but a loss or size guard does not pause them.
+    snap["exits_allowed"] = practice and feature_block_reason(session, exits=True) is None
     return snap
 
 
-def feature_block_reason(session) -> str | None:
-    return feature_registry.block_reason(getattr(session, "features", None) or [], session)
+def feature_block_reason(session, *, exits: bool = False) -> str | None:
+    return feature_registry.block_reason(getattr(session, "features", None) or [], session, exits=exits)
+
+
+def feature_exit_routes(session) -> set:
+    return feature_registry.exit_routes(getattr(session, "features", None) or [])
 
 
 def feature_routes(session, method: str) -> dict:
@@ -128,9 +138,9 @@ def session_timeframe(session) -> dict:
 
 
 def parse_ema(text: str | None) -> list[int]:
-    """``"9,21"`` -> ``[9, 21]``; blank entries are ignored; an empty string means none."""
+    """``"9,21"`` -> ``[9, 21]``; blank entries are ignored; missing or empty means none."""
     if text is None:
-        text = "9,21"
+        text = ""
     periods: list[int] = []
     for part in text.split(","):
         part = part.strip()
@@ -143,9 +153,9 @@ def parse_ema(text: str | None) -> list[int]:
 
 
 def parse_supertrend(text: str | None) -> tuple[int, float] | None:
-    """``"10,3"`` -> ``(10, 3.0)``; ``"0"`` or ``""`` disables the overlay."""
+    """``"10,3"`` -> ``(10, 3.0)``; missing, ``"0"`` or ``""`` means no overlay."""
     if text is None:
-        text = "10,3"
+        text = ""
     text = text.strip()
     if text in {"", "0", "off", "false"}:
         return None
@@ -310,6 +320,11 @@ def make_handler(session) -> type[BaseHTTPRequestHandler]:
                 return
             url = urlparse(self.path)
             path = unquote(url.path)
+            if path.startswith("/api/") and not self._same_site_get():
+                # Another website open in this browser can send a GET here without being able to read
+                # the answer. Refuse it anyway: these routes call the TopstepX API and load plugins.
+                self._send_json(403, {"error": "requests are only accepted from the dashboard page"})
+                return
             query = {k: v[-1] for k, v in parse_qs(url.query, keep_blank_values=True).items()}
             if path == "/":
                 self._serve_index()
@@ -334,6 +349,21 @@ def make_handler(session) -> type[BaseHTTPRequestHandler]:
                 self._send_json(404, {"error": "no such route"})
             else:
                 self._send(404, "text/plain; charset=utf-8", b"not found")
+
+        def _same_site_get(self) -> bool:
+            """False when a browser says this GET was started by a different website.
+
+            Browsers label every request with ``Sec-Fetch-Site`` and send ``Origin`` on cross-site
+            ones. Programs on this computer (curl, a setup check) send neither and are allowed:
+            they can already read everything this page can.
+            """
+            site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if site and site not in {"same-origin", "none"}:
+                return False
+            origin = self.headers.get("Origin")
+            if origin is not None and not _loopback_origin(origin, self.server.server_address[1]):
+                return False
+            return True
 
         def _serve_index(self) -> None:
             index = STATIC_DIR / "index.html"
@@ -475,7 +505,7 @@ def make_handler(session) -> type[BaseHTTPRequestHandler]:
                 })
                 return
             if self._is_order_route(path):
-                reason = feature_block_reason(session)
+                reason = feature_block_reason(session, exits=self._is_exit_route(path))
                 if reason:
                     self._send_json(403, {"ok": False, "error": reason})
                     return
@@ -487,6 +517,10 @@ def make_handler(session) -> type[BaseHTTPRequestHandler]:
         def _is_order_route(self, path: str) -> bool:
             """Built-in order routes plus any a feature declares in ORDER_ROUTES."""
             return path in ORDER_ROUTES or path in feature_order_routes(session)
+
+        def _is_exit_route(self, path: str) -> bool:
+            """Order routes that only reduce exposure: cancel, close, and features' EXIT_ROUTES."""
+            return path in EXIT_ROUTES or path in feature_exit_routes(session)
 
         def _authorized(self) -> bool:
             """Token, Host and Origin checks for state-changing requests."""

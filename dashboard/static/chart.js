@@ -10,7 +10,8 @@ const EMA_COLORS = ["#f5b041", "#5dade2", "#af7ac5", "#f1948a", "#82e0aa", "#f7d
 const VWAP_COLOR = "#c8d6e5";
 const ST_UP = "#26a69a";
 const ST_DOWN = "#ef5350";
-const DEFAULTS = { emaOn: true, ema: "9,21", vwap: true, st: true, stPeriod: 10, stMult: 3, plugins: {}, profile: "" };
+// No indicator is drawn until the trader turns it on and types its settings.
+const DEFAULTS = { emaOn: false, ema: "", vwap: false, st: false, stPeriod: 10, stMult: 3, plugins: {}, profile: "" };
 // Bar size is any whole number of seconds, minutes, hours or days (the server validates 1-1000
 // units and 1-5000 bars); the quick buttons are shortcuts for the common minute sizes.
 const BAR_UNITS = [["second", "sec"], ["minute", "min"], ["hour", "hour"], ["day", "day"]];
@@ -210,7 +211,7 @@ export function mountChart(rootEl, api) {
         <div class="chart-ind-pop" role="dialog" aria-label="Indicators" hidden>
           <div class="ind-row">
             <label class="ind-name"><input type="checkbox" class="chart-ema-on"> EMA</label>
-            <span class="ind-params"><label>periods <input type="text" class="chart-ema" placeholder="9,21" title="Comma separated, up to 8 (for example 9,21,50)"></label></span>
+            <span class="ind-params"><label>periods <input type="text" class="chart-ema" placeholder="periods" title="Whole numbers, comma separated, up to 5"></label></span>
           </div>
           <div class="ind-row">
             <label class="ind-name"><input type="checkbox" class="chart-vwap"> VWAP</label>

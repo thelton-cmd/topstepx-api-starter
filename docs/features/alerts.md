@@ -30,6 +30,9 @@ or the open contract count is above your cap, the dashboard pauses order entry: 
 the ticket and DOM refuse to send, and the server answers every order request with the reason.
 The pause stays until you change or clear the guard yourself, even if the figure recovers.
 
+The pause stops new orders only. Cancelling an order, closing a position and Flatten all keep
+working, so the guard never stops you from getting out.
+
 This pause applies to this dashboard only. Topstep's own account rules are enforced by Topstep.
 
 ## Where it is saved

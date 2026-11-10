@@ -35,6 +35,10 @@ def status(session) -> dict:
     return driver.status() if driver is not None else dict(INACTIVE, subscriptions=[])
 
 
+# Replay has no real account behind it, so cancel/close/flatten are blocked too, not only new orders.
+BLOCKS_EXITS = True
+
+
 def order_entry_blocked(session) -> str | None:
     return BLOCK_REASON if _driver(session) is not None else None
 

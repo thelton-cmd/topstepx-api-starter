@@ -5,10 +5,15 @@
     python -m dashboard --unit minute --unit-number 15 --bars 2000 --port 8080
     python -m dashboard --no-open --seconds 25            # unattended check
 
-The page listens on 127.0.0.1 only, so nothing outside this computer can reach it.
-Order entry works only on accounts the API marks simulated (Practice Accounts) and
-only after a preflight summary and a typed "yes" in the browser. Nothing here is
-trading advice; P&L figures are an approximation built from API data.
+The page listens on 127.0.0.1 only, so nothing outside this computer can reach it,
+and another website open in the browser cannot use it. Order entry works only on
+accounts the API marks simulated and able to trade. In the browser the trader
+confirms each order (a preflight summary and a typed "yes" by default; Settings
+offers review-and-click and one-click). The server itself checks the page token
+and "confirm": "yes", so any program running as you on this computer could send
+the same request: the confirmation is a safeguard for the person at the page, not
+a barrier against local software. Nothing here is trading advice; P&L figures are
+an approximation built from API data.
 """
 
 from __future__ import annotations

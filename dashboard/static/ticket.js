@@ -81,6 +81,7 @@ export function mountTicket(rootEl, api) {
   const state = {
     snapshot: null,
     allowed: false,
+    exitsAllowed: false,
     busy: false,
     side: null,
     focus: null,
@@ -364,6 +365,8 @@ export function mountTicket(rootEl, api) {
     if (!snapshot) return;
     state.snapshot = snapshot;
     state.allowed = snapshot.order_entry_allowed === true;
+    // Cancel, close and flatten stay available while a loss or size guard pauses new orders.
+    state.exitsAllowed = snapshot.exits_allowed === true;
     state.focus = typeof api.focus === "function" ? api.focus() || null : snapshot.focus || null;
 
     const acct = snapshot.account;
@@ -643,7 +646,7 @@ export function mountTicket(rootEl, api) {
     const container = document.getElementById(containerId);
     if (!container) return;
     const rows = container.querySelectorAll("tr[" + attr + "]");
-    const off = !state.allowed || state.busy;
+    const off = !state.exitsAllowed || state.busy;
     rows.forEach((tr) => {
       let btn = tr.querySelector("button[data-ticket-action]");
       if (!btn) {
@@ -688,7 +691,7 @@ export function mountTicket(rootEl, api) {
   }
 
   function cancelOrder(orderId) {
-    if (!state.allowed || orderId == null) return Promise.reject(new Error(READ_ONLY_TEXT));
+    if (!state.exitsAllowed || orderId == null) return Promise.reject(new Error(READ_ONLY_TEXT));
     const o = findOrder(orderId);
     const rows = [["Order id", orderId]];
     if (o) {
@@ -721,7 +724,7 @@ export function mountTicket(rootEl, api) {
   }
 
   function closePosition(contractId) {
-    if (!state.allowed || !contractId) return Promise.reject(new Error(READ_ONLY_TEXT));
+    if (!state.exitsAllowed || !contractId) return Promise.reject(new Error(READ_ONLY_TEXT));
     const p = findPosition(contractId);
     const rows = [["Contract", contractLabel(contractId)]];
     if (p) {
@@ -770,8 +773,8 @@ export function mountTicket(rootEl, api) {
   }
 
   function batchGate() {
-    const blocked = guard();
-    if (blocked) return blocked;
+    if (!state.exitsAllowed) return new Error(READ_ONLY_TEXT);
+    if (state.busy) return new Error("Another request is still in progress.");
     if (!state.toolsAvailable) return new Error(TOOLS_MISSING);
     const acct = state.snapshot && state.snapshot.account;
     if (!acct) return new Error("No account selected.");
@@ -874,6 +877,7 @@ export function mountTicket(rootEl, api) {
   // ---- api.orders: the DOM and the hotkeys trade through the same flow -----------------
   api.orders = {
     allowed: () => state.allowed && !state.busy,
+    exitsAllowed: () => state.exitsAllowed && !state.busy,
     busy: () => state.busy,
     toolsAvailable: () => state.toolsAvailable,
     bracket: () => bracket(),

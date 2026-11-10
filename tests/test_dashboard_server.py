@@ -393,6 +393,23 @@ def bar(t: datetime, o=1.0, c=1.5) -> Bar:
 # -- page and static files ----------------------------------------------------------------------
 
 
+def test_api_gets_started_by_another_website_are_refused(dash):
+    # A page on another site can fire a GET at 127.0.0.1 without reading the answer; that must not
+    # be enough to make the dashboard call the TopstepX API or import plugin files.
+    for headers in ({"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"},
+                    {"Origin": "https://example.com"}, {"Origin": "http://127.0.0.1:1"}):
+        status, body, _ = dash.get("/api/state", headers=headers)
+        assert status == 403 and "dashboard page" in as_json(body)["error"], headers
+        assert dash.get(f"/api/bars?contract={ES.id}", headers=headers)[0] == 403
+    # The dashboard page itself, a typed address, and local programs are allowed.
+    port = dash.server.server_address[1]
+    for headers in ({"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "none"}, {},
+                    {"Origin": f"http://127.0.0.1:{port}"}):
+        assert dash.get("/api/state", headers=headers)[0] == 200, headers
+    # The page and its static files are not API routes and still load.
+    assert dash.get("/", headers={"Sec-Fetch-Site": "cross-site"})[0] == 200
+
+
 def test_server_binds_loopback_only(dash):
     assert dash.server.server_address[0] == "127.0.0.1"
     with pytest.raises(ValueError):

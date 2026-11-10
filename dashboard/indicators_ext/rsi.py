@@ -8,19 +8,20 @@ change when it is positive, else 0) and a loss (minus the change when it is nega
 - ``RSI = 100 - 100 / (1 + average gain / average loss)``; it is 100 when the average loss is 0
   and 0 when the average gain is 0 (the common charting convention).
 
-Two dotted horizontal lines are drawn at the levels the user sets (70 and 30 unless changed).
-They are plain reference lines on a 0-100 scale; nothing here is a signal or a recommendation.
+Two dotted horizontal lines can be turned on at levels the user sets. They are off by default and
+are plain reference lines on a 0-100 scale; nothing here is a signal or a recommendation.
 """
 
 from dashboard.indicator_plugins import SOURCES, source_values
 
 NAME = "rsi"
 TITLE = "RSI"
-DESCRIPTION = "Relative strength index with Wilder's smoothing, in its own pane, plus two reference lines at levels you choose."
+DESCRIPTION = "Relative strength index with Wilder's smoothing, in its own pane, with optional reference lines at levels you choose."
 OVERLAY = False
 PARAMS = [
     {"name": "length", "label": "Length", "type": "int", "default": 14, "min": 1, "max": 500},
     {"name": "source", "label": "Source", "type": "str", "default": "close", "choices": list(SOURCES)},
+    {"name": "lines", "label": "Reference lines", "type": "bool", "default": False},
     {"name": "upper", "label": "Upper line", "type": "float", "default": 70.0, "min": 0, "max": 100, "step": 1},
     {"name": "lower", "label": "Lower line", "type": "float", "default": 30.0, "min": 0, "max": 100, "step": 1},
     {"name": "color", "label": "Color", "type": "str", "default": "#af7ac5"},
@@ -75,8 +76,11 @@ def compute(candles, params):
     # The reference lines span the same bars as the RSI line, so they never stretch the time scale.
     upper_points = [{"time": p["time"], "value": upper} for p in points]
     lower_points = [{"time": p["time"], "value": lower} for p in points]
+    rsi_line = {"id": "rsi", "label": f"RSI {length}", "type": "line", "color": params["color"], "line_width": 2, "points": points}
+    if not params.get("lines"):
+        return {"series": [rsi_line]}
     return {"series": [
-        {"id": "rsi", "label": f"RSI {length}", "type": "line", "color": params["color"], "line_width": 2, "points": points},
+        rsi_line,
         {"id": "upper", "label": f"Line {upper:g}", "type": "line", "color": params["level_color"],
          "line_style": "dotted", "points": upper_points},
         {"id": "lower", "label": f"Line {lower:g}", "type": "line", "color": params["level_color"],

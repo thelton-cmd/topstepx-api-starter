@@ -294,8 +294,12 @@ export function mountDom(domRootEl, tapeRootEl, api) {
   }
 
   function cancelFromLadder(orderId) {
-    if (!tradingOn() || orderId == null) return;
-    if (!api.orders.allowed()) { setDomStatus("Another request is still in progress.", true); return; }
+    // Cancelling stays available while a loss or size guard pauses new orders.
+    if (orderId == null || !api.orders || typeof api.orders.cancel !== "function") return;
+    if (typeof api.orders.exitsAllowed === "function" && !api.orders.exitsAllowed()) {
+      setDomStatus(api.orders.busy() ? "Another request is still in progress." : "This account is read-only here.", true);
+      return;
+    }
     setDomStatus("Cancel order " + orderId + "...");
     api.orders.cancel(orderId)
       .then(() => setDomStatus("Cancel sent for order " + orderId))

@@ -41,9 +41,9 @@ out or approximated) are printed to the terminal and shown on the page; errors n
 
 ## What is not converted (reported as warnings or errors)
 
-- `strategy()` order logic: entries, exits, sizing and risk settings are not converted. The conditions
-  behind `strategy.entry/exit/close` are drawn as markers named by their id. A comment at the top of
-  the file and a warning say so.
+- `strategy()` order logic: entries, exits, sizing and risk settings are not converted and nothing
+  is drawn for them. `strategy.entry/order/exit/close` calls are skipped; a comment at the top of the
+  file and a warning say so. The script's plots are still converted.
 - `fill`, `bgcolor`, `barcolor`, `plotcandle`, `plotbar`, drawing objects (`label`, `line`, `box`,
   `table`...), `alert()`: skipped with a warning. Markers cannot sit at a price, so `location.absolute`
   and `plotchar` characters are approximated.
