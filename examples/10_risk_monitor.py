@@ -10,6 +10,8 @@ price); and prints an ALERT when a limit you set is crossed.
  Nothing here is trading advice, a trading signal, or a recommendation.
 ==============================================================================
 
+The numbers below only show the format. Choose your own limits:
+
     python examples/10_risk_monitor.py --max-loss 500 --max-contracts 3
     python examples/10_risk_monitor.py --account-id 123 --max-loss 250 --seconds 60
 
@@ -35,6 +37,7 @@ from topstepx import (
     TopstepXError,
     UserHub,
 )
+from topstepx.models import parse_timestamp
 from _safety import choose_account
 
 
@@ -49,7 +52,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seconds", type=float, help="stop after this many seconds (default: run until Ctrl+C)")
     args = parser.parse_args()
     if args.max_loss is not None and args.max_loss <= 0:
-        parser.error("--max-loss must be a positive amount, e.g. 500")
+        parser.error("--max-loss must be a positive amount")
     if args.max_contracts is not None and args.max_contracts < 0:
         parser.error("--max-contracts cannot be negative")
     if args.interval <= 0:
@@ -57,7 +60,7 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-# ── [book] The running tally — plain Python, no network ─────────────
+# ── [book] The running totals (math only, no internet) ────────────────
 def unwrap(payload: object) -> dict:
     """User-hub events may arrive as {"action": ..., "data": {...}} or as the data itself."""
     if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
@@ -105,10 +108,7 @@ class RiskBook:
         if trade_id is None or trade_id in self._seen_trades or t.get("voided"):
             return
         stamp = t.get("creationTimestamp")
-        try:
-            when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00")) if stamp else None
-        except ValueError:
-            when = None  # unreadable timestamp: count it rather than silently drop it
+        when = parse_timestamp(stamp)  # None if unreadable: count it rather than silently drop it
         if when is not None and when < self._since:
             return
         self._seen_trades.add(trade_id)
@@ -163,7 +163,7 @@ class RiskBook:
         return line + (f" | waiting for prices: {', '.join(pending)}" if pending else "")
 
 
-# ── [connect] Seed from REST, then stream ───────────────────────────
+# ── [connect] Load what is open now, then listen for changes ──────────
 async def main() -> None:
     args = parse_args()
     since = (datetime.strptime(args.since, "%Y-%m-%d").replace(tzinfo=timezone.utc) if args.since
@@ -213,7 +213,7 @@ async def main() -> None:
             limits.append(f"max loss {args.max_loss:,.2f}")
         if args.max_contracts is not None:
             limits.append(f"max contracts {args.max_contracts}")
-        print(f"Watching account {account.id} ({account.name}) — read-only, never sends orders.")
+        print(f"Watching account {account.id} ({account.name}) - read-only, never sends orders.")
         print(f"Realized P&L counted from {since:%Y-%m-%d %H:%M} UTC. Limits: {', '.join(limits) or 'none set (status only)'}.")
         print("Ctrl+C to stop.\n")
 
@@ -230,7 +230,7 @@ async def main() -> None:
         client.close()
 
 
-# ── [errors] Exit cleanly ───────────────────────────────────────────
+# ── [errors] Ctrl+C to stop, or if something goes wrong ───────────────
 if __name__ == "__main__":
     try:
         asyncio.run(main())

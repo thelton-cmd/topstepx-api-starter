@@ -1,9 +1,10 @@
 """Example 06 — stream your own account/order/position/trade events.
 
-Connects to the user hub and prints events as they happen. To see it in
-action: leave this running, then place or cancel an order on your Practice
-Account in the TopstepX platform — the events appear here in real time.
-Press Ctrl+C to stop.
+Watches your own Practice Account live and prints a line for each change
+to the account, its orders, positions, and fills. To see it in action:
+leave this running, then place or cancel an order on your Practice Account
+in the TopstepX platform — the lines appear here as it happens. It only
+listens; it cannot place, change, or cancel orders. Press Ctrl+C to stop.
 
     python examples/06_user_events.py
     python examples/06_user_events.py --account-id 123456   # skip the account prompt
@@ -46,7 +47,7 @@ async def main() -> None:
     await hub.subscribe_trades(account.id)
 
     # ── [run-forever] Listen until you say stop ─────────────────────
-    print("Listening — place/cancel an order in the TopstepX platform to see events. Ctrl+C to stop.\n")
+    print("Listening - place/cancel an order in the TopstepX platform to see events. Ctrl+C to stop.\n")
     try:
         await asyncio.Event().wait()
     finally:
@@ -54,7 +55,7 @@ async def main() -> None:
         client.close()
 
 
-# ── [errors] Exit cleanly ───────────────────────────────────────────
+# ── [errors] Ctrl+C to stop, or if something goes wrong ───────────────
 if __name__ == "__main__":
     try:
         asyncio.run(main())

@@ -1,9 +1,10 @@
 """Example 03 — fetch historical bars (OHLCV).
 
-Pulls the last 2 hours of 5-minute bars. Note: the History endpoint allows
-50 requests per 30 seconds (other endpoints: 200 per 60s) and returns at
-most 20,000 bars per request — the kit automatically backs off and retries
-on HTTP 429, but keep your own polling modest.
+Downloads past price bars (open, high, low, close, volume) for one
+contract: the last 2 hours of 5-minute bars, times in UTC. Read-only.
+Price history has its own limit: 50 requests every 30 seconds (everything
+else: 200 every 60 seconds), and at most 20,000 bars per request. Go over
+and the kit waits and retries for you, but don't ask in a tight loop.
 
     python examples/03_historical_bars.py                      # choose an active "ES" match
     python examples/03_historical_bars.py CON.F.US.EP.Z26      # specific contract
@@ -37,7 +38,7 @@ def main() -> None:
 
     # ── [print-bars] Print the table ────────────────────────────────
     if not bars:
-        print("No bars returned — the market may be closed for this window.")
+        print("No bars returned - the market may be closed for this window.")
         return
 
     print(f"{len(bars)} x 5-minute bars for {contract_id}:\n")
@@ -48,7 +49,7 @@ def main() -> None:
         print(f"{t:<22} {bar.open:>10.2f} {bar.high:>10.2f} {bar.low:>10.2f} {bar.close:>10.2f} {bar.volume:>8.0f}")
 
 
-# ── [errors] The safety net ─────────────────────────────────────────
+# ── [errors] If something goes wrong ──────────────────────────────────
 if __name__ == "__main__":
     try:
         main()

@@ -1,9 +1,9 @@
 """Example 01 — authenticate and inspect your session token.
 
-The kit handles login automatically everywhere else; this example just
-shows what's happening under the hood: your username + API key are
-exchanged for a JWT session token (valid ~24h) which every other call
-sends as a Bearer header.
+The kit logs in for you in every other example; this one shows what
+happens behind the scenes: your username + API key are swapped for a
+session token (a temporary pass, good for about 24 hours). The kit attaches
+it to every request so TopstepX knows it is you. Read-only.
 
     python examples/01_authenticate.py
 """
@@ -13,7 +13,7 @@ import sys
 from topstepx import TokenManager, TopstepXError, load_settings
 
 
-# ── [login] Trade your key for a session token ──────────────────────
+# ── [login] Log in: your API key in, a session token out ──────────────
 def main() -> None:
     settings = load_settings()
     tokens = TokenManager(settings)
@@ -29,7 +29,7 @@ def main() -> None:
     print("so you never need to handle tokens yourself.")
 
 
-# ── [errors] The safety net ─────────────────────────────────────────
+# ── [errors] If something goes wrong ──────────────────────────────────
 if __name__ == "__main__":
     try:
         main()

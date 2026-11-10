@@ -1,8 +1,10 @@
 """Setup checker — run this first.
 
-Verifies, step by step, that everything is in place to use the kit:
-.env file, credentials, network, a real login, and your accounts. Each
-check prints [OK] or [FAIL] with a fix hint. It never prints your API key.
+Checks, one step at a time, that you are ready to use the kit: your Python
+version, your .env file, your username and API key, your connection to
+TopstepX, a real login, and which accounts you can use. Each line starts
+with [OK] or [FAIL], and a failure says what to fix. It never prints your
+API key and cannot place orders.
 
     python examples/00_check_setup.py
 """
@@ -52,7 +54,7 @@ def main() -> int:
         print(f"{FAIL} {exc}")
         return 1
 
-    # ── [network] Can we reach the gateway? ─────────────────────────
+    # ── [network] Can we reach TopstepX? ──────────────────────────────
     import httpx
 
     try:
@@ -70,7 +72,7 @@ def main() -> int:
 
         tokens = TokenManager(settings)
         tokens.login()
-        print(f"{OK} Login succeeded — token valid until {tokens.expires_at}")
+        print(f"{OK} Login succeeded - token valid until {tokens.expires_at}")
     except Exception as exc:
         print(f"{FAIL} Login failed: {exc}")
         return 1
@@ -93,7 +95,7 @@ def main() -> int:
         print(f"{FAIL} Could not list accounts: {exc}")
         failures += 1
 
-    # ── [verdict] The verdict ───────────────────────────────────────
+    # ── [verdict] The result ──────────────────────────────────────────
     if failures == 0:
         print("\nAll checks passed. Try:  python examples/04_stream_quotes.py")
     return 1 if failures else 0

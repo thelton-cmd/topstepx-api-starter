@@ -1,8 +1,8 @@
 """Example 02 — search for tradable contracts.
 
-Contract IDs (like "CON.F.US.EP.Z26") are what you pass to the
-historical-bars and market-data APIs. This example searches by text
-(the API returns up to 20 matches), or lists everything with --all.
+Every market-data request needs a contract ID, like "CON.F.US.EP.Z26".
+This example looks them up by symbol (up to 20 matches), or lists every
+contract you can use with --all. Read-only.
 
     python examples/02_search_contracts.py          # searches "ES"
     python examples/02_search_contracts.py NQ       # searches "NQ"
@@ -40,7 +40,7 @@ def main() -> None:
     print("\nCopy a contract ID into examples 03-05 to fetch data for it.")
 
 
-# ── [errors] The safety net ─────────────────────────────────────────
+# ── [errors] If something goes wrong ──────────────────────────────────
 if __name__ == "__main__":
     try:
         main()

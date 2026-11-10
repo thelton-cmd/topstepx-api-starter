@@ -1,12 +1,14 @@
 # TopstepX API Starter Kit (Python)
 
-Get live futures market data streaming from the TopstepX API in **under 5 minutes**, then build
-your own charting, journaling, and risk tools on top. Bring your API key. Auth, REST, and
-real-time SignalR are already wired up, modular, and ready to build on.
+Get live futures prices from your TopstepX account onto your screen in about 10 minutes once you
+have your API key. Then build your own charts, trade journal, or risk alerts on top. The hard
+parts (logging in, fetching data, keeping a live price stream connected) are already done for you.
+
+This is what the first live example looks like when it runs:
 
 ```text
-$ python examples/04_stream_quotes.py
-Streaming quotes for CON.F.US.EP.Z26 — Ctrl+C to stop
+python examples/04_stream_quotes.py
+Streaming quotes for CON.F.US.EP.Z26 - Ctrl+C to stop
 
 [connected]
 CON.F.US.EP.Z26  bid    5301.00   ask    5301.25   last    5301.25
@@ -15,37 +17,63 @@ CON.F.US.EP.Z26  bid    5300.75   ask    5301.00   last    5301.00
 ...
 ```
 
-## Prerequisites
+If the market is closed you will see `[connected]` and then nothing. That is normal. Try again
+during market hours. (On a Mac, "Ctrl+C" really is the Control key plus C, not Command.)
 
-- **A TopstepX account linked to ProjectX with the separately billed API Access subscription**. Follow the [official linking and API-key steps](https://help.topstep.com/en/articles/11187768-topstepx-api-access).
-- **Python 3.10+** ([download](https://www.python.org/downloads/)). If you use the one-prompt setup below, your AI agent can check this for you.
+## What you need before you start
 
-A free **Practice Account** is available with an active Trading Combine, but you must [activate it under Dashboard → Accounts → Add-ons](https://help.topstep.com/en/articles/8284134-practice-account). It is not available with only an Express Funded Account. There is no API sandbox, so examples 06 and 07 refuse any account the API does not mark as simulated and tradable.
+1. **A TopstepX account with API access.** API access is a separately billed add-on called
+   *ProjectX API Access*. Follow the [official steps](https://help.topstep.com/en/articles/11187768-topstepx-api-access)
+   to link TopstepX to ProjectX, activate the add-on, and generate your API key
+   (TopstepX → Settings → API Access).
+2. **A Practice Account.** This is a simulated account with fake money. It is the safe place to
+   try things. Activate the free Practice Account that comes with an active Trading Combine
+   (Topstep Dashboard → Accounts → Add-ons). It is not available with only an Express Funded
+   Account. There is no separate test server, so example 07 (which sends an order) and example
+   06 (which watches your account's events) only work on a Practice Account.
+3. **An AI coding assistant on your computer (recommended).** [Claude Code](https://code.claude.com/docs/en/overview)
+   or [Codex](https://developers.openai.com/codex) are programs you install on your own computer.
+   You type plain-English requests, and they run the commands for you. If you would rather do the
+   setup yourself, see "Set it up by hand" below.
+4. **Git.** Git is the tool that downloads this kit. Windows: open PowerShell and run
+   `winget install -e --id Git.Git`. Mac: type `git` in Terminal and it offers to install itself.
+   Your AI assistant can do this for you if you ask.
+5. **Python 3.10 or newer** ([download](https://www.python.org/downloads/)). If you use the
+   one-prompt setup below, the assistant checks this for you and installs it if needed.
 
 ## Set it up with one prompt (Claude Code or Codex)
 
-Open [Claude Code](https://code.claude.com/docs/en/overview) or [Codex](https://developers.openai.com/codex)
-**on your own computer** in the folder where you keep projects, and paste the prompt below. Use the
-desktop app or terminal version, not a cloud sandbox: Topstep's Terms of Use require API activity to
-come from your personal device, and VPNs, VPSs, and remote servers are prohibited.
+Open Claude Code or Codex **on your own computer** in the folder where you keep projects, and
+paste the prompt below. Run it on your own computer, not on a website version (Claude on the
+web, Codex cloud, or a rented server). Topstep's Terms of Use require that trading activity come
+from your personal device, and VPNs, VPSs, and remote servers are prohibited.
 
 ```text
 Set up the TopstepX API starter kit for me. Clone https://github.com/thelton-cmd/topstepx-api-starter.git, open the folder, read AGENTS.md, and follow its "First-time setup" steps. Tell me when I need to do something myself, and never ask me to paste my API key into this chat.
 ```
 
-The agent installs everything, runs the offline tests, and creates your `.env` file. It then
-asks you to type your username and API key into that file yourself, so the key never passes
-through the chat. Finally it runs the setup checker, your first live data request, and starts the local dashboard in your browser.
+**What to expect.** The assistant asks your permission before running commands. Say yes.
+Installing takes a minute or two and prints a lot of text. That is normal. Partway through, it
+asks you to open a file called `.env` and type your TopstepX username and API key into it, then
+tell it you are done. It never needs you to paste the key into the chat. At the end it runs the
+setup checker, which prints a list of `[OK]` lines, fetches some recent price bars, streams
+live prices for about 20 seconds, and opens the local dashboard in your browser. The whole thing
+takes about 10 minutes.
+
 After that, describe what you want to build in plain English, for example:
 
 - *"Chart the last week of NQ 15-minute bars."* (starts from example 08)
 - *"Add a notes column to my trade journal and group it by contract."* (example 09)
-- *"Send me a Discord message when my practice account is down $300 today."* (example 10)
+- *"Send me a Discord message when my practice account's loss for the day reaches a limit I choose."* (example 10)
 
-[`AGENTS.md`](AGENTS.md) holds the ground rules the agent follows: credentials stay in `.env`,
-no order is sent unless you ask for that specific action, and trading logic always comes from you.
+[`AGENTS.md`](AGENTS.md) holds the ground rules the assistant follows: your API key stays in
+`.env`, no order is sent unless you ask for that specific action, and trading logic always comes
+from you.
 
-## Quickstart by hand (3 steps)
+## Set it up by hand
+
+First open a terminal. Windows: press Start, type `PowerShell`, press Enter. Mac: open Terminal
+(Applications → Utilities). Then paste these lines one at a time, pressing Enter after each.
 
 **Windows PowerShell**
 
@@ -53,12 +81,16 @@ no order is sent unless you ask for that specific action, and trading logic alwa
 git clone https://github.com/thelton-cmd/topstepx-api-starter.git
 cd topstepx-api-starter
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -e .
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 Copy-Item .env.example .env
-# Edit .env, then:
-python examples/04_stream_quotes.py
+notepad .env
+.\.venv\Scripts\python.exe examples\00_check_setup.py
+.\.venv\Scripts\python.exe examples\04_stream_quotes.py
 ```
+
+If `python` opens the Microsoft Store instead of running, install Python from
+[python.org](https://www.python.org/downloads/), tick **"Add python.exe to PATH"** in the
+installer, then open a new PowerShell window and start again from the third line.
 
 **macOS / Linux**
 
@@ -66,31 +98,58 @@ python examples/04_stream_quotes.py
 git clone https://github.com/thelton-cmd/topstepx-api-starter.git
 cd topstepx-api-starter
 python3 -m venv .venv
-source .venv/bin/activate
-pip install -e .
+.venv/bin/python -m pip install -e ".[dev]"
 cp .env.example .env
-# Edit .env, then:
-python examples/04_stream_quotes.py
+open -e .env
+.venv/bin/python examples/00_check_setup.py
+.venv/bin/python examples/04_stream_quotes.py
 ```
 
-Something not working? `python examples/00_check_setup.py` diagnoses the usual suspects step by step.
+What each step does:
+
+- The first two lines download the kit and move into its folder.
+- The third line creates a private copy of Python just for this kit (a "virtual environment",
+  stored in a folder called `.venv`). The fourth line installs the kit into it. This prints a lot
+  of text and ends with a line starting `Successfully installed`.
+- `notepad .env` (or `open -e .env` on a Mac) opens a small text file. Replace
+  `your_topstepx_username` with your TopstepX login username and `your_api_key_here` with your
+  key. No quotes, no spaces around the `=`. Save and close the file.
+- The setup checker prints one line per check. Success looks like this:
+
+  ```text
+  [OK]   Python 3.12.10 is supported
+  [OK]   .env file found at C:\...\topstepx-api-starter\.env
+  [OK]   Credentials loaded for user 'your_username'
+  [OK]   api.topstepx.com is reachable
+  [OK]   Login succeeded - token valid until 2026-11-11 ...
+  [OK]   2 active account(s), 1 tradable Practice Account(s)
+
+  All checks passed. Try:  python examples/04_stream_quotes.py
+  ```
+
+  Any `[FAIL]` line says what to fix. Fix it and run the checker again.
+- The last line streams live prices. Press Ctrl+C to stop.
+
+Always run the examples with the kit's own Python (`.\.venv\Scripts\python.exe` on Windows,
+`.venv/bin/python` on Mac). If you see `ModuleNotFoundError: No module named 'topstepx'`, you
+ran plain `python` instead.
 
 ## Examples tour
 
 ### Learn the API (00–07)
 
-Work through them in order. Each one is short, heavily commented, and runnable on its own.
+Work through them in order. Each one is short, heavily commented, and runs on its own.
 
 | Example | What it shows |
 |---|---|
-| `00_check_setup.py` | Diagnoses your setup: .env, credentials, network, login, and which accounts the API can see |
-| `01_authenticate.py` | How API-key login and the 24h session token work |
+| `00_check_setup.py` | Checks your setup: `.env`, credentials, internet, login, and which accounts the API can see |
+| `01_authenticate.py` | How logging in with your API key works, and the temporary session pass the kit gets back |
 | `02_search_contracts.py` | Find contract IDs (ES, NQ, CL, ...), or list everything with `--all` |
-| `03_historical_bars.py` | Fetch historical OHLCV bars |
-| `04_stream_quotes.py` | ★ Live quotes over SignalR, the showcase |
-| `05_stream_depth.py` | Live market depth (DOM) + trade ticks |
-| `06_user_events.py` | Your account/order/position/trade events in real time |
-| `07_place_order_demo.py` | Order API mechanics: place → list → cancel, with explicit parameters and a confirm prompt |
+| `03_historical_bars.py` | Download past price bars (open, high, low, close, volume) |
+| `04_stream_quotes.py` | ★ Live prices as they change |
+| `05_stream_depth.py` | Live market depth (the order book) and individual trades |
+| `06_user_events.py` | Your own account, order, position, and trade events as they happen |
+| `07_place_order_demo.py` | How the order API works: place → list → cancel, with every detail typed by you and a confirm prompt |
 
 ### Build a tool (08–10)
 
@@ -98,8 +157,8 @@ Starting points for your own tools. All three are **read-only**: they never send
 
 | Example | What it builds |
 |---|---|
-| `08_chart_bars.py` | **Charting:** historical bars → an interactive candlestick + volume chart in your browser ([TradingView Lightweight Charts](https://github.com/tradingview/lightweight-charts)) |
-| `09_trade_journal.py` | **Journaling:** your fills → a CSV journal plus a per-day summary of fills, P&L, fees, and commissions |
+| `08_chart_bars.py` | **Charting:** past price bars → an interactive candlestick and volume chart in your browser ([TradingView Lightweight Charts](https://github.com/tradingview/lightweight-charts)) |
+| `09_trade_journal.py` | **Journaling:** your fills → a CSV file you can open in Excel, plus a per-day summary of fills, P&L (profit and loss), fees, and commissions |
 | `10_risk_monitor.py` | **Risk:** live open contracts and P&L, with alerts at limits *you* set (`--max-loss`, `--max-contracts`) |
 
 ```bash
@@ -108,8 +167,9 @@ python examples/09_trade_journal.py --days 30
 python examples/10_risk_monitor.py --max-loss 500 --max-contracts 3
 ```
 
-Charts land in `charts/` and journals in `journal/`. Both folders are git-ignored because they
-contain your data.
+The numbers above only show how the commands are written. There are no suggested limits: you
+choose every value. Charts land in `charts/` and journals in `journal/`. Both folders hold your
+personal data, so the kit is set up to never upload them if you share your code.
 
 ### Local dashboard (`python -m dashboard`)
 
@@ -157,6 +217,10 @@ in [`docs/features/`](docs/features/README.md).
 | **Journal and session stats** (`journal`) | Fills paired into round trips, per-day and per-contract statistics, a weekday x hour heatmap, MFE/MAE from 1-minute bars, CSV export. Approximations from API data. |
 | **Prompt recipes** (`recipes`) | 25 copy-paste prompts for Claude Code that extend this dashboard and kit: charts, exports, alerts with your numbers, layout, API learning. |
 
+---
+
+**The rest of this page is for people who want to change the code. You can stop here.**
+
 ## Module map: swap or extend any piece
 
 | Module | Responsibility |
@@ -182,12 +246,12 @@ from topstepx import TopstepXClient, MarketHub
 
 async def main():
     client = TopstepXClient()                 # reads .env, handles tokens
-    contract = client.get_contract("CON.F.US.ENQ.Z26")
+    contract = client.get_contract("CON.F.US.ENQ.Z26")   # example ID; get a current one from example 02
     if contract.active_contract is not True:
         raise RuntimeError("Choose an active contract with example 02")
 
     hub = MarketHub(client.tokens)
-    hub.on_quote(lambda cid, q: my_handler(q))   # sync or async callbacks both work
+    hub.on_quote(lambda cid, q: print(cid, q.best_bid, q.best_ask))   # sync or async callbacks both work
     await hub.start()
     await hub.subscribe_quotes(contract.id)
     await asyncio.Event().wait()              # stream forever
@@ -199,24 +263,25 @@ Reconnects, token refresh, and resubscription all happen automatically, so your 
 
 ## Troubleshooting
 
-| Symptom | Likely cause / fix |
+| What you see | Likely cause / fix |
 |---|---|
-| `AuthenticationError` / 401 | Wrong or revoked API key, or `.env` not found. Run `examples/00_check_setup.py`. Regenerate the key in TopstepX → Settings → API Access. |
-| `RateLimitError` / 429 | History/retrieveBars allows 50 requests per 30s (all other endpoints: 200 per 60s). The kit retries with backoff automatically. If you still hit this, slow your polling. |
-| Stream connects but prints nothing | Market may be closed for that contract, or the contract ID is wrong (verify with `examples/02_search_contracts.py`). |
-| "Contract ... is not active" | Futures expire. Run `examples/02_search_contracts.py ES` and use the current contract ID. |
-| "matched several active contracts" | Pass an exact contract ID (e.g. `CON.F.US.EP.Z26`) so the script doesn't have to ask. |
-| WebSocket keeps disconnecting | Auto-reconnect + resubscribe is built in, so brief drops self-heal. Persistent failures: check firewall rules for `rtc.topstepx.com`. |
-| Rare asyncio errors on Windows | Try adding `asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())` before `asyncio.run(...)`. |
+| Login rejected (`AuthenticationError` / 401) | Wrong or revoked API key, or `.env` not found or misnamed. Run `examples/00_check_setup.py`. Regenerate the key in TopstepX → Settings → API Access. |
+| Too many requests (`RateLimitError` / 429) | History/retrieveBars allows 50 requests per 30s (all other endpoints: 200 per 60s). The kit waits and retries automatically. If you still hit this, ask less often. |
+| Stream connects but prints nothing | The market is probably closed, or the contract ID is wrong (check it with `examples/02_search_contracts.py`). |
+| "Contract ... is not active" | Futures expire. Run `examples/02_search_contracts.py ES` and use the contract marked active. |
+| "matched several active contracts" | Pass an exact contract ID (for example `CON.F.US.EP.Z26`) so the script doesn't have to ask. |
+| Live prices keep dropping and reconnecting | Brief drops heal themselves: reconnect and resubscribe are built in. If it never stays connected, check your firewall for `rtc.topstepx.com`. |
+| `ModuleNotFoundError: No module named 'topstepx'` | You ran plain `python`. Use the kit's own Python: `.\.venv\Scripts\python.exe` (Windows) or `.venv/bin/python` (Mac). |
+| Rare Windows errors mentioning `asyncio` | Ask your assistant to add `asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())` just above `asyncio.run(...)`. |
 
 ## Running the tests
 
 ```bash
-pip install -e ".[dev]"
 pytest
 ```
 
-The suite runs entirely offline (mocked transports), so no credentials are needed.
+The suite runs entirely offline (mocked transports), so no credentials are needed. The install
+step above already included the test tools.
 
 ## Compliance note
 

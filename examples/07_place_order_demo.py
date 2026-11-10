@@ -6,10 +6,14 @@
  trading signal, or a recommendation to enter or exit any position.
 ==============================================================================
 
-This script refuses funded/live accounts. Activate the free Practice Account
-available with an active Trading Combine before you begin. It verifies the
+This script refuses funded/live accounts. A free Practice Account is
+available while you have an active Trading Combine; activate it in the
+Topstep Dashboard under Accounts > Add-ons before you begin. It verifies the
 account, contract, size, and price tick before showing a full summary and
 requiring you to type "yes".
+
+Every value below is a placeholder showing the format. Replace each one
+with your own:
 
     python examples/07_place_order_demo.py --account-id 123 --contract-id CON.F.US.EP.Z26 --side buy --type limit --size 1 --limit-price 5000.00
 
@@ -22,15 +26,21 @@ import uuid
 from datetime import datetime, timezone
 
 from topstepx import OrderSide, OrderType, TopstepXClient, TopstepXError
-from _safety import choose_active_contract, choose_practice_account, require_tick_aligned
+from _safety import (
+    choose_active_contract,
+    choose_practice_account,
+    confirm_typed,
+    require_interactive,
+    require_tick_aligned,
+)
 
 BANNER = __doc__.split("=" * 78)[1].strip("=\n")
 
 
-# ── [arguments] Every parameter is explicit ─────────────────────────
+# ── [arguments] You type every value; there are no defaults ───────────
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Order API mechanics demo (explicit parameters only)")
-    parser.add_argument("--account-id", type=int, required=True, help="your account id (see example 06)")
+    parser.add_argument("--account-id", type=int, required=True, help="your account id (example 00 lists them)")
     parser.add_argument("--contract-id", required=True, help="contract id (see example 02)")
     parser.add_argument("--side", choices=["buy", "sell"], required=True)
     parser.add_argument("--type", choices=["limit", "market", "stop"], required=True)
@@ -60,6 +70,8 @@ def parse_args() -> argparse.Namespace:
 # ── [summary-confirm] Show exactly what will be sent ────────────────
 def main() -> None:
     args = parse_args()
+    # A person must type the confirmation. Checked first, before anything touches the network.
+    require_interactive("Sending an order")
     side = OrderSide.BUY if args.side == "buy" else OrderSide.SELL
     order_type = {"limit": OrderType.LIMIT, "market": OrderType.MARKET, "stop": OrderType.STOP}[args.type]
 
@@ -73,7 +85,7 @@ def main() -> None:
         print(BANNER)
         print("\nPreflight passed:")
         print(f"  account   : {account.id} ({account.name})")
-        print("  simulated : YES — funded/live accounts are blocked")
+        print("  simulated : YES - funded/live accounts are blocked")
         print(f"  can trade : {account.can_trade}")
         print(f"  contract  : {contract.id} ({contract.name})")
         print(f"  active    : {contract.active_contract}")
@@ -89,8 +101,8 @@ def main() -> None:
         print(f"  custom tag: {custom_tag}")
         print("\nTopstep states that API orders are final and cannot be reviewed or reversed.")
 
-        if input("Type 'yes' to send this Practice Account order: ").strip().lower() != "yes":
-            print("Aborted — nothing was sent.")
+        if not confirm_typed("Type 'yes' to send this Practice Account order: ", "Sending an order"):
+            print("Aborted - nothing was sent.")
             return
 
         # ── [place] Send it — only after validation and a typed yes ──
@@ -113,20 +125,25 @@ def main() -> None:
             print(f"  #{o.id}  {o.contract_id}  size={o.size}  limit={o.limit_price}  stop={o.stop_price}")
 
         if any(o.id == order_id for o in open_orders):
-            if input(f"\nType 'yes' to cancel order #{order_id}: ").strip().lower() == "yes":
+            try:
+                cancel = confirm_typed(f"\nType 'yes' to cancel order #{order_id}: ", "Cancelling an order")
+            except ValueError:
+                cancel = False
+            if cancel:
                 client.cancel_order(account.id, order_id)
                 print("Cancel request sent.")
             else:
-                print("Order left open — manage it in the TopstepX platform.")
+                print(f"Order #{order_id} left open - manage it in the TopstepX platform.")
         else:
             print(f"\nOrder #{order_id} is not in the open list (it may have filled or been rejected).")
+            print("If it filled, you now have an open position on the Practice Account.")
             print("Check recent trades / the platform UI. Recent orders today:")
             start_of_day = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
             for o in client.search_orders(account.id, start=start_of_day):
                 print(f"  #{o.id}  status={o.status}  {o.contract_id}  size={o.size}")
 
 
-# ── [errors] The safety net ─────────────────────────────────────────
+# ── [errors] If something goes wrong ──────────────────────────────────
 if __name__ == "__main__":
     try:
         main()

@@ -7,7 +7,7 @@ fees, and commissions. Read-only — it never sends orders.
 
     python examples/09_trade_journal.py                        # last 7 days, choose an account
     python examples/09_trade_journal.py --days 30 --account-id 123
-    python examples/09_trade_journal.py --out my_journal.csv
+    python examples/09_trade_journal.py --out journal/my_journal.csv
 
 Days are grouped by UTC date. Extend it: add your own columns (setup tags,
 notes, screenshot links), join it with example 08's bars, or append each day
@@ -109,7 +109,7 @@ def main() -> None:
         account = choose_account(client, args.account_id)
         trades = client.search_trades(account.id, start=start, end=end)
 
-    print(f"Account {account.id} ({account.name}) — {len(trades)} fill(s) from {start:%Y-%m-%d} to {end:%Y-%m-%d} UTC\n")
+    print(f"Account {account.id} ({account.name}) - {len(trades)} fill(s) from {start:%Y-%m-%d} to {end:%Y-%m-%d} UTC\n")
     if not trades:
         print("No fills in this window. Try a larger --days value.")
         return
@@ -136,7 +136,7 @@ def main() -> None:
     print(f"\nJournal written to {out.resolve()}")
 
 
-# ── [errors] The safety net ─────────────────────────────────────────
+# ── [errors] If something goes wrong ──────────────────────────────────
 if __name__ == "__main__":
     try:
         main()

@@ -1,18 +1,10 @@
-"""Regression checks for beginner-facing safety instructions.
-
-The public kit ships without the docs site, deploy files, or marketplace
-code, so checks against those files skip when the files are absent.
-"""
+"""Regression checks for beginner-facing setup and safety instructions."""
 
 import ast
 from pathlib import Path
 import re
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
-HAS_SITE = (ROOT / "site").is_dir()
-needs_site = pytest.mark.skipif(not HAS_SITE, reason="docs site is not part of the public kit")
 
 
 def read(path: str) -> str:
@@ -21,34 +13,17 @@ def read(path: str) -> str:
 
 def test_cross_platform_setup_commands_are_consistent():
     readme = read("README.md")
+    agents = read("AGENTS.md")
     env_example = read(".env.example")
 
-    assert r".\.venv\Scripts\Activate.ps1" in readme
+    # Windows setup calls the venv's Python directly: activating a venv in
+    # PowerShell fails for beginners whose execution policy blocks scripts.
+    assert r'.\.venv\Scripts\python.exe -m pip install -e ".[dev]"' in readme
+    assert "Activate.ps1" not in readme
+    assert '.venv/bin/python -m pip install -e ".[dev]"' in readme
     assert "python3 -m venv .venv" in readme
     assert "Copy-Item .env.example .env" in env_example
-
-
-@needs_site
-def test_site_setup_commands_match_readme():
-    setup = read("site/src/content/setup.ts")
-    quickstart = read("site/src/content/quickstart.ts")
-
-    assert r".\\.venv\\Scripts\\Activate.ps1" in setup
-    assert r".\\.venv\\Scripts\\Activate.ps1" in quickstart
-    assert "python3 -m venv .venv" in quickstart
-
-
-@needs_site
-def test_hosted_site_cannot_proxy_topstepx_credentials_or_hubs():
-    nginx = read("nginx.conf")
-    playground = read("site/src/pages/Playground.tsx")
-
-    assert "proxy_pass https://api.topstepx.com" not in nginx
-    assert "proxy_pass https://rtc.topstepx.com" not in nginx
-    assert "location ^~ /api/" in nginx and "location ^~ /hubs/" in nginx
-    assert "proxy_pass https://topstepx-market-api.fly.dev" in nginx
-    assert "LOOPBACK_HOSTS" in playground
-    assert "localPlayground ? <CredentialsForm" in playground
+    assert "pytest -q` must pass" in agents
 
 
 def test_examples_never_take_the_first_fuzzy_contract_match():
@@ -57,15 +32,11 @@ def test_examples_never_take_the_first_fuzzy_contract_match():
         "examples/04_stream_quotes.py",
         "examples/05_stream_depth.py",
         "examples/08_chart_bars.py",
-        "examples/licensed_tool_demo.py",
         "README.md",
         "AGENTS.md",
-        "site/src/content/quickstart.ts",
-        "site/src/content/api/realtime.ts",
     ]
     unsafe = re.compile(r"search_contracts\([^\n]+\)\[0\]")
-    existing = [path for path in files if (ROOT / path).exists()]
-    assert not {path: unsafe.findall(read(path)) for path in existing if unsafe.search(read(path))}
+    assert not {path: unsafe.findall(read(path)) for path in files if unsafe.search(read(path))}
 
 
 def test_beginner_order_example_enforces_preflight():
@@ -77,11 +48,29 @@ def test_beginner_order_example_enforces_preflight():
     assert source.index("Preflight passed") < source.index("Type 'yes'")
 
 
+def test_order_example_confirmation_cannot_be_piped():
+    source = read("examples/07_place_order_demo.py")
+    # Every confirmation goes through the TTY-checked helper, never a bare input().
+    assert "input(" not in source
+    assert source.count("confirm_typed(") == 2
+    # The keyboard check runs before the client is created (before any network call).
+    assert source.index('require_interactive("Sending an order")') < source.index("TopstepXClient()")
+    assert source.index("confirm_typed(") < source.index("client.place_order(")
+
+
 def test_readme_lists_every_numbered_example():
     readme = read("README.md")
     numbered = sorted(p.name for p in (ROOT / "examples").glob("[0-9][0-9]_*.py"))
     assert numbered, "no numbered examples found"
     assert [name for name in numbered if f"`{name}`" not in readme] == []
+
+
+def test_readme_checker_sample_matches_the_checker():
+    readme = read("README.md")
+    checker = read("examples/00_check_setup.py")
+    for fragment in ("is supported", ".env file found at", "Credentials loaded for user", "All checks passed. Try:"):
+        assert fragment in checker
+        assert fragment in readme
 
 
 def test_example_output_survives_windows_cp1252_consoles():
@@ -105,14 +94,3 @@ def test_read_only_recipes_never_send_orders():
         source = read(path)
         for call in ("place_order", "cancel_order", "modify_order", "close_position", "partial_close_position"):
             assert call not in source, f"{path} must stay read-only but mentions {call}"
-
-
-def test_package_root_does_not_depend_on_marketplace_licensing():
-    # The public kit ships without topstepx/licensing.py while the marketplace is on hold.
-    assert "licensing" not in read("topstepx/__init__.py")
-
-
-@needs_site
-def test_licensing_module_is_documented_and_fail_closed():
-    assert "topstepx/licensing.py" in read("site/src/content/modules.ts")
-    assert "fails closed" in read("topstepx/licensing.py")

@@ -10,19 +10,33 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+import re
 from typing import Any
 
 
-def _parse_time(value: Any) -> datetime | None:
-    """Parse the gateway's ISO-8601 timestamps (e.g. '2026-06-12T13:30:00+00:00')."""
+_FRACTION = re.compile(r"[.](?P<digits>[0-9]+)")
+
+
+def parse_timestamp(value: Any) -> datetime | None:
+    """Parse the gateway's ISO-8601 timestamps (e.g. '2026-06-12T13:30:00+00:00').
+
+    The gateway sends fractional seconds of varying length ('.5', '.1234567').
+    Python 3.10 only reads exactly 3 or 6 digits, so the fraction is padded or
+    trimmed to 6 first. Returns None when the value cannot be read.
+    """
     if not value:
         return None
     if isinstance(value, datetime):
         return value
+    text = str(value).strip().replace("Z", "+00:00").replace("z", "+00:00")
+    text = _FRACTION.sub(lambda m: "." + m.group("digits")[:6].ljust(6, "0"), text, count=1)
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return datetime.fromisoformat(text)
     except ValueError:
         return None
+
+
+_parse_time = parse_timestamp
 
 
 @dataclass

@@ -3,7 +3,7 @@
 Fetches bars for a contract and writes a self-contained HTML page that draws
 them as candles + volume with TradingView Lightweight Charts. Your browser
 opens it automatically; pan, zoom, and the crosshair all work out of the box.
-Chart times are shown in UTC.
+Chart times are shown in UTC. Read-only: it never sends orders.
 
     python examples/08_chart_bars.py                          # ES, 5-minute bars
     python examples/08_chart_bars.py NQ --unit hour --unit-number 1 --bars 500
@@ -164,7 +164,7 @@ def main() -> None:
         )
 
     if not bars:
-        print(f"No bars returned for {contract.id} — the market may be closed for this window.")
+        print(f"No bars returned for {contract.id} - the market may be closed for this window.")
         return
 
     # ── [write-open] Write the page and open it ─────────────────────
@@ -180,7 +180,7 @@ def main() -> None:
         webbrowser.open(out.resolve().as_uri())
 
 
-# ── [errors] The safety net ─────────────────────────────────────────
+# ── [errors] If something goes wrong ──────────────────────────────────
 if __name__ == "__main__":
     try:
         main()

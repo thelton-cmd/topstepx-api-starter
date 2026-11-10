@@ -17,7 +17,7 @@ class AuthenticationError(TopstepXError):
     DEFAULT_HINT = (
         "Check TOPSTEPX_USERNAME and TOPSTEPX_API_KEY in your .env file. "
         "Generate a fresh API key in TopstepX under Settings -> API Access "
-        "(see README -> Prerequisites)."
+        "(see README -> What you need before you start)."
     )
 
     def __init__(self, message: str | None = None):

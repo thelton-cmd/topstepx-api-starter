@@ -45,6 +45,32 @@ def _pick_one(options: Sequence[T], heading: str, describe, hint: str) -> T:
         print("Enter one of the numbers shown above.")
 
 
+def require_interactive(action: str) -> None:
+    """Refuse to continue unless a person is at the keyboard.
+
+    Anything that changes an account must be confirmed by the trader typing
+    the answer. A pipe (``echo yes | ...``), an AI coding agent, or a
+    scheduler is not a person, so this raises before anything is sent.
+    """
+    if not sys.stdin.isatty():
+        raise ValueError(
+            f"{action} needs you to type the confirmation yourself in a terminal. "
+            "It cannot be run by an AI agent, a pipe, or a scheduler. Nothing was sent."
+        )
+
+
+def confirm_typed(prompt: str, action: str) -> bool:
+    """True only when a person at the keyboard types exactly ``yes``."""
+    require_interactive(action)
+    try:
+        answer = input(prompt)
+    except EOFError:  # Windows reports the null device as a TTY, so isatty() can miss it
+        raise ValueError(
+            f"{action} needs you to type the confirmation yourself in a terminal. Nothing was sent."
+        ) from None
+    return answer.strip().lower() == "yes"
+
+
 def choose_active_contract(
     client: "TopstepXClient", value: str = "ES", *, live: bool = False
 ) -> "Contract":

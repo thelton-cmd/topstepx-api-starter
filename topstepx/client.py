@@ -25,6 +25,16 @@ def _require_aware_datetime(name: str, value: datetime) -> None:
         raise ValueError(f"{name} must be a timezone-aware datetime")
 
 
+def _require_positive_id(name: str, value: int) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive whole number")
+
+
+def _require_contract_id(contract_id: str) -> None:
+    if not isinstance(contract_id, str) or not contract_id.strip():
+        raise ValueError("contract_id must be a contract ID such as 'CON.F.US.EP.Z26'")
+
+
 def _require_positive_size(size: int) -> None:
     if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
         raise ValueError("size must be a positive integer")
@@ -229,6 +239,7 @@ class TopstepXClient:
         return order_id
 
     def cancel_order(self, account_id: int, order_id: int) -> None:
+        _require_positive_id("order_id", order_id)
         self._http.post("/Order/cancel", {"accountId": account_id, "orderId": order_id})
 
     def modify_order(
@@ -241,6 +252,15 @@ class TopstepXClient:
         stop_price: float | None = None,
         trail_price: float | None = None,
     ) -> None:
+        _require_positive_id("order_id", order_id)
+        if size is not None:
+            _require_positive_size(size)
+        for name, price in (("limit_price", limit_price), ("stop_price", stop_price), ("trail_price", trail_price)):
+            if price is not None and (
+                isinstance(price, bool) or not isinstance(price, (int, float))
+                or not math.isfinite(price) or price <= 0
+            ):
+                raise ValueError(f"{name} must be a positive number")
         self._http.post(
             "/Order/modify",
             {
@@ -275,11 +295,14 @@ class TopstepXClient:
         return [Position.from_api(p) for p in body.get("positions", [])]
 
     def close_position(self, account_id: int, contract_id: str) -> None:
+        _require_contract_id(contract_id)
         self._http.post(
             "/Position/closeContract", {"accountId": account_id, "contractId": contract_id}
         )
 
     def partial_close_position(self, account_id: int, contract_id: str, size: int) -> None:
+        _require_contract_id(contract_id)
+        _require_positive_size(size)
         self._http.post(
             "/Position/partialCloseContract",
             {"accountId": account_id, "contractId": contract_id, "size": size},

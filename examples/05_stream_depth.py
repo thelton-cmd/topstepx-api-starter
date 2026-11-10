@@ -1,8 +1,8 @@
-"""Example 05 — stream market depth (DOM) and trade ticks together.
+"""Example 05 — watch market depth (DOM) and trades together.
 
-One SignalR connection carries multiple subscription types. Here we
-subscribe to both market depth updates and executed-trade ticks for
-the same contract. Press Ctrl+C to stop.
+Watches two live feeds for one contract over a single connection: every
+executed trade on that contract, and changes to market depth (how many
+contracts wait at each price). Read-only. Press Ctrl+C to stop.
 
     python examples/05_stream_depth.py                      # choose an active "ES" match
     python examples/05_stream_depth.py CON.F.US.EP.Z26      # specific contract
@@ -42,7 +42,7 @@ async def main() -> None:
     hub.on_trade(print_trades)
     hub.on_depth(print_depth)
 
-    print(f"Streaming depth + trades for {contract_id} — Ctrl+C to stop\n")
+    print(f"Streaming depth + trades for {contract_id} - Ctrl+C to stop\n")
     await hub.start()
     await hub.subscribe_trades(contract_id)
     await hub.subscribe_depth(contract_id)
@@ -55,7 +55,7 @@ async def main() -> None:
         client.close()
 
 
-# ── [errors] Exit cleanly ───────────────────────────────────────────
+# ── [errors] Ctrl+C to stop, or if something goes wrong ───────────────
 if __name__ == "__main__":
     try:
         asyncio.run(main())

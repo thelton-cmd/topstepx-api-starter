@@ -1,7 +1,8 @@
-"""Example 04 — stream live quotes over SignalR. (The showcase.)
+"""Example 04 — watch live prices. (The showcase.)
 
-Connects to the market hub and prints bid/ask/last as quotes arrive.
-Reconnects and resubscribes automatically if the connection drops.
+Opens a live connection to TopstepX market data and prints the best bid,
+best ask, and last price each time one changes. Read-only. If the
+connection drops, it reconnects and picks your contract back up by itself.
 Press Ctrl+C to stop.
 
     python examples/04_stream_quotes.py                      # choose an active "ES" match
@@ -46,10 +47,10 @@ async def main() -> None:
     hub = MarketHub(client.tokens)
     hub.on_quote(print_quote)
     hub.on_connection_change(
-        lambda up: print("[connected]" if up else "[disconnected — auto-reconnecting]")
+        lambda up: print("[connected]" if up else "[disconnected - auto-reconnecting]")
     )
 
-    print(f"Streaming quotes for {contract_id} — Ctrl+C to stop\n")
+    print(f"Streaming quotes for {contract_id} - Ctrl+C to stop\n")
     await hub.start()
     await hub.subscribe_quotes(contract_id)
 
@@ -61,7 +62,7 @@ async def main() -> None:
         client.close()
 
 
-# ── [errors] Exit cleanly ───────────────────────────────────────────
+# ── [errors] Ctrl+C to stop, or if something goes wrong ───────────────
 if __name__ == "__main__":
     try:
         asyncio.run(main())

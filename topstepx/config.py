@@ -8,7 +8,7 @@ python-dotenv default behavior.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from dotenv import load_dotenv
 
@@ -21,7 +21,8 @@ RTC_BASE = "wss://rtc.topstepx.com/hubs"
 @dataclass(frozen=True)
 class Settings:
     username: str
-    api_key: str
+    # repr=False: printing or logging a Settings object must never show the key.
+    api_key: str = field(repr=False)
     api_base: str = API_BASE
     rtc_base: str = RTC_BASE
 
