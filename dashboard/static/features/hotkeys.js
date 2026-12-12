@@ -121,14 +121,22 @@ export function mount(api) {
     return Number.isFinite(n) && n >= 1 ? Math.min(n, 50) : 1;
   }
 
-  function run(label, action) {
+  // Flatten and cancel only reduce exposure, so they follow the exit gate: a guard pause stops
+  // new orders (Shift+B / Shift+S) but never the way out (Shift+F / Shift+C).
+  function run(label, action, isExit) {
     const orders = api.orders;
     if (!orders) { notify(label + ": the order ticket is not ready.", "error"); return; }
-    if (typeof orders.allowed === "function" && !orders.allowed()) {
+    const gate = isExit && typeof orders.exitsAllowed === "function" ? orders.exitsAllowed : orders.allowed;
+    if (typeof gate === "function" && !gate()) {
       const snap = typeof api.snapshot === "function" ? api.snapshot() : null;
-      const why = snap && snap.order_entry_allowed !== true
-        ? "this account is read-only here (Practice Accounts only)."
-        : "another request is still in progress.";
+      const open = snap && (isExit ? snap.exits_allowed === true : snap.order_entry_allowed === true);
+      let why = "another request is still in progress.";
+      if (!open) {
+        // A feature can pause order entry with its own reason (the trader's guard, replay mode).
+        why = !isExit && snap && snap.exits_allowed === true && snap.order_entry_block
+          ? String(snap.order_entry_block)
+          : "this account is read-only here (Practice Accounts only).";
+      }
       notify(label + ": not sent - " + why, "warn");
       return;
     }
@@ -150,10 +158,10 @@ export function mount(api) {
   }
 
   const ACTIONS = {
-    f: ["Shift+F flatten all", (o) => o.flatten()],
-    c: ["Shift+C cancel all", (o) => o.cancelAll()],
-    b: [null, (o) => o.place({ side: "buy", order_type: "market", size: domSize() })],
-    s: [null, (o) => o.place({ side: "sell", order_type: "market", size: domSize() })],
+    f: ["Shift+F flatten all", (o) => o.flatten(), true],
+    c: ["Shift+C cancel all", (o) => o.cancelAll(), true],
+    b: [null, (o) => o.place({ side: "buy", order_type: "market", size: domSize() }), false],
+    s: [null, (o) => o.place({ side: "sell", order_type: "market", size: domSize() }), false],
   };
 
   document.addEventListener("keydown", (ev) => {
@@ -166,7 +174,7 @@ export function mount(api) {
     ev.preventDefault();
     const size = domSize();
     const label = entry[0] || ("Shift+" + key.toUpperCase() + " " + (key === "b" ? "BUY " : "SELL ") + size + " market");
-    run(label, entry[1]);
+    run(label, entry[1], entry[2]);
   });
 
   if (enabled()) notify(enabledText() + " Turn them off in Settings > Hotkeys.", "warn");

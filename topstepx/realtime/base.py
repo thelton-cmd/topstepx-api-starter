@@ -219,7 +219,8 @@ class BaseHub:
         self._last_error = None
         # Replay every remembered subscription — this is what makes
         # reconnects seamless.
-        for method, args in self._subscriptions:
+        # Iterate a copy: a subscribe call can add to the set while a replay is awaiting.
+        for method, args in list(self._subscriptions):
             try:
                 self._notify_raw("out", method, list(args))
                 await self._client.send(method, list(args))

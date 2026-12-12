@@ -50,6 +50,10 @@ def main() -> int:
 
         settings = load_settings(str(env_file))
         print(f"{OK} Credentials loaded for user '{settings.username}'")
+        if "@" in settings.username:
+            # The most common login mistake: the API wants the platform username, not an email.
+            print("       Note: that looks like an email address. TOPSTEPX_USERNAME must be the username")
+            print("       you sign in to TopstepX with, not your email. If login fails below, fix that first.")
     except Exception as exc:
         print(f"{FAIL} {exc}")
         return 1

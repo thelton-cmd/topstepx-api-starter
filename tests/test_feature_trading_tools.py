@@ -86,6 +86,23 @@ def test_hotkeys_page_module_is_off_by_default_and_only_trades_through_api_order
     assert "Escape" in source and 'key === "escape"' not in source.lower()   # Escape stays ticket.js's job
 
 
+def test_a_guard_pause_never_greys_out_the_way_out():
+    # A guard pause turns off new orders (order_entry_allowed false) but leaves exits_allowed true.
+    # Flatten all, Cancel all and their hotkeys must follow the exit gate, not the entry gate.
+    static = ROOT / "dashboard" / "static"
+    ticket = (static / "ticket.js").read_text(encoding="utf-8")
+    entry_controls = ticket.split("const controls = [", 1)[1].split("];", 1)[0]
+    assert "flattenBtn" not in entry_controls and "cancelAllBtn" not in entry_controls
+    assert "const exitControls = [flattenBtn, cancelAllBtn];" in ticket
+    assert "for (const c of exitControls) c.disabled = exitsOff;" in ticket
+    assert "const exitsOff = !state.exitsAllowed || state.busy;" in ticket
+
+    hotkeys = (static / "features" / "hotkeys.js").read_text(encoding="utf-8")
+    assert "(o) => o.flatten(), true]" in hotkeys and "(o) => o.cancelAll(), true]" in hotkeys
+    assert 'size: domSize() }), false]' in hotkeys                  # buy and sell stay on the entry gate
+    assert "isExit && typeof orders.exitsAllowed" in hotkeys
+
+
 def test_feature_source_never_sends_on_its_own_and_stays_ascii():
     source = Path(trading_tools.__file__).read_text(encoding="utf-8")
     source.encode("ascii")

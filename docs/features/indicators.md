@@ -17,6 +17,11 @@ time you open the menu, no restart needed. A plugin that fails to import is list
 instead of taking the chart down. The exact contract (series types `line`, `histogram`,
 `markers`; parameter types `int`, `float`, `bool`, `str`) is in `dashboard/indicator_plugins.py`.
 
+**A plugin is a program, not a setting.** Every `.py` file in that folder is run by the dashboard
+as soon as it appears, whether or not you turn the indicator on, and it runs with the same access
+as the dashboard itself, including your API key. Only add files you wrote yourself or have read
+and understood. Treat a plugin someone sends you like any other program from a stranger.
+
 If you have a Pine Script indicator, the **Pine Script** panel converts it into a plugin file for
 you (see `pine2py.md`).
 

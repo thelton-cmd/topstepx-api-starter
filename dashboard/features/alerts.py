@@ -174,8 +174,8 @@ def parse_loss_limit(value: object) -> float | None:
         return None
     amount = _number(value, "max_daily_loss")
     if amount <= 0 or amount > MAX_LOSS_LIMIT:
-        raise ValueError("max_daily_loss is the most you are willing to lose today, as a positive amount "
-                         "(for example 500), or null to turn it off")
+        raise ValueError("max_daily_loss is the most you are willing to lose today, as a positive amount, "
+                         "or null to turn it off")
     return amount
 
 

@@ -215,7 +215,10 @@ export function mountTicket(rootEl, api) {
   rootEl.appendChild(ticket);
 
   const controls = [buyBtn, sellBtn, typeSel, sizeInput, limitInput, stopInput, tickInputs.stopTicks,
-    tickInputs.targetTicks, reviewBtn, flattenBtn, cancelAllBtn];
+    tickInputs.targetTicks, reviewBtn];
+  // Flatten all and Cancel all only reduce exposure, so they follow the exit gate: a guard pause
+  // turns off new orders but must never grey out the way out.
+  const exitControls = [flattenBtn, cancelAllBtn];
 
   // ---- field behaviour ----------------------------------------------------------
   function setSide(side) {
@@ -239,6 +242,8 @@ export function mountTicket(rootEl, api) {
   function applyEnabled() {
     const off = !state.allowed || state.busy;
     for (const c of controls) c.disabled = off;
+    const exitsOff = !state.exitsAllowed || state.busy;
+    for (const c of exitControls) c.disabled = exitsOff;
   }
 
   function bracketSummaryText() {

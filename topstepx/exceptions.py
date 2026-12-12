@@ -16,6 +16,7 @@ class AuthenticationError(TopstepXError):
 
     DEFAULT_HINT = (
         "Check TOPSTEPX_USERNAME and TOPSTEPX_API_KEY in your .env file. "
+        "The username is the one you sign in to TopstepX with, not your email address. "
         "Generate a fresh API key in TopstepX under Settings -> API Access "
         "(see README -> What you need before you start)."
     )

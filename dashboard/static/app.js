@@ -1,4 +1,4 @@
-// TopstepX dashboard shell: polling loop, header, tiles, tables and module wiring.
+// Starter dashboard shell: polling loop, header, tiles, tables and module wiring.
 // Every figure on this page is an approximation built from API data. Nothing here is trading advice.
 
 import { mountChart } from "./chart.js";

@@ -261,7 +261,7 @@ export async function mount(api, info) {
 
   function desktop(text) {
     if (!prefs.desktop || typeof Notification === "undefined" || Notification.permission !== "granted") return;
-    try { new Notification("TopstepX dashboard", { body: text, silent: true }); } catch (err) { /* optional */ }
+    try { new Notification("TopstepX API starter dashboard", { body: text, silent: true }); } catch (err) { /* optional */ }
   }
 
   function handleEvent(e) {

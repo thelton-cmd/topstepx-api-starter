@@ -97,8 +97,12 @@ class TokenManager:
             )
         token = body.get("token")
         if body.get("success") is not True or not isinstance(token, str) or not token:
+            # Pass the server's own explanation along when it sends one (for example, unsigned
+            # agreements or a missing API subscription); it names a different fix than the default.
+            detail = body.get("errorMessage")
+            said = f" The server said: {detail.strip()}" if isinstance(detail, str) and detail.strip() else ""
             raise AuthenticationError(
-                f"Login rejected (errorCode={body.get('errorCode')}). "
+                f"Login rejected (errorCode={body.get('errorCode')}).{said} "
                 f"{AuthenticationError.DEFAULT_HINT}"
             )
         self._store(token)

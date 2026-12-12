@@ -10,10 +10,10 @@ price); and prints an ALERT when a limit you set is crossed.
  Nothing here is trading advice, a trading signal, or a recommendation.
 ==============================================================================
 
-The numbers below only show the format. Choose your own limits:
+Replace the words in capitals with limits you choose. There are no suggested values:
 
-    python examples/10_risk_monitor.py --max-loss 500 --max-contracts 3
-    python examples/10_risk_monitor.py --account-id 123 --max-loss 250 --seconds 60
+    python examples/10_risk_monitor.py --max-loss YOUR_AMOUNT --max-contracts YOUR_COUNT
+    python examples/10_risk_monitor.py --account-id 123 --max-loss YOUR_AMOUNT --seconds 60
 
 Topstep's own account rules are enforced by Topstep, not by this script — its
 numbers are an approximation built from API data. Extend it: send alerts to
