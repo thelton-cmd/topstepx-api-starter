@@ -270,6 +270,8 @@ asyncio.run(main())
 ```
 
 Reconnects, token refresh, and resubscription all happen automatically, so your callback just keeps receiving data.
+The stream does not resend what happened while the connection was down, so after a reconnect
+(`hub.on_connection_change`) ask the API for the current state again; example 10 shows how.
 
 ## Troubleshooting
 

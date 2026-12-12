@@ -6,11 +6,15 @@ two behaviors every TopstepX hub needs:
 1. **Auth that survives long streams** — every connection attempt asks
    ``TokenManager`` for a current JWT and passes it in the hub URL
    (``?access_token=...``, the way the ProjectX docs connect), so a
-   refreshed token is picked up transparently on reconnect.
+   refreshed token is picked up transparently on reconnect. A token the
+   hub refuses (HTTP 401) is dropped, so the next attempt logs in again.
 2. **Auto-reconnect + auto-resubscribe** — if the connection fails or
    drops, ``BaseHub`` reconnects with backoff, and every subscription is
    recorded in a registry and replayed whenever the connection
    (re)opens. Drop your Wi-Fi mid-stream and the data resumes by itself.
+   Events sent while the connection was down are not replayed by the
+   hub: reload that state over REST in an ``on_connection_change``
+   callback (the dashboard and example 10 do).
 
 If you ever need to swap SignalR libraries, this is the only file
 that touches pysignalr.
@@ -21,11 +25,13 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import random
 import re
 from typing import Any, Callable
 from urllib.parse import urlencode
 
 from pysignalr.client import SignalRClient
+from pysignalr.exceptions import AuthorizationError
 
 from ..auth import TokenManager
 from ..exceptions import TopstepXError
@@ -33,7 +39,7 @@ from ..exceptions import TopstepXError
 logger = logging.getLogger("topstepx.realtime")
 
 CONNECT_TIMEOUT = 30.0  # seconds to wait for the first successful connect
-RECONNECT_MIN_DELAY = 1.0  # backoff between attempts: 1s, 2s, 4s ... capped below
+RECONNECT_MIN_DELAY = 1.0  # backoff between attempts: 1s, 2s, 4s ... capped below; each wait is jittered
 RECONNECT_MAX_DELAY = 30.0
 
 _TOKEN_IN_URL = re.compile(r"(access_token=)[^&\s`'\"]+")
@@ -139,24 +145,37 @@ class BaseHub:
         """
         while True:
             try:
-                self._client = self._new_client()
+                self._client = await self._new_client()
                 await self._client.run()
                 self._last_error = "connection closed"
             except asyncio.CancelledError:
                 raise
+            except AuthorizationError:
+                # The hub refused this token (revoked, or expired early). Drop it so the next
+                # attempt logs in again instead of offering the same token forever.
+                self._last_error = "the hub rejected the session token (HTTP 401)"
+                invalidate = getattr(self._tokens, "invalidate", None)
+                if callable(invalidate):
+                    invalidate()
             except Exception as exc:
                 self._last_error = _redact(str(exc)) or type(exc).__name__
             await self._on_close()  # no-op unless the drop went unreported
 
-            delay = self._reconnect_delay
+            # Wait between half the backoff and all of it, so clients that were dropped together
+            # do not all come back in the same instant.
+            delay = random.uniform(self._reconnect_delay / 2, self._reconnect_delay)
+            self._reconnect_delay = min(self._reconnect_delay * 2, RECONNECT_MAX_DELAY)
             logger.warning(
-                "Connection to %s failed (%s) — retrying in %.0fs", self._url, self._last_error, delay
+                "Connection to %s failed (%s) — retrying in %.1fs", self._url, self._last_error, delay
             )
             await asyncio.sleep(delay)
-            self._reconnect_delay = min(delay * 2, RECONNECT_MAX_DELAY)
 
-    def _new_client(self) -> SignalRClient:
-        token = self._tokens.get_token()
+    async def _new_client(self) -> SignalRClient:
+        # get_token() may log in or validate over HTTP; run it off the event loop so a slow
+        # login never freezes the other hub or anything else on the loop.
+        return self._build_client(await asyncio.to_thread(self._tokens.get_token))
+
+    def _build_client(self, token: str) -> SignalRClient:
         client = SignalRClient(url=f"{self._url}?{urlencode({'access_token': token})}")
         client.on_open(self._on_open)
         client.on_close(self._on_close)
@@ -170,17 +189,26 @@ class BaseHub:
     async def _subscribe(self, method: str, *args: Any) -> None:
         """Invoke a Subscribe* hub method and remember it for auto-resubscribe."""
         self._subscriptions.add((method, args))
-        if self.connected:
-            self._notify_raw("out", method, list(args))
-            await self._client.send(method, list(args))
+        await self._send_if_connected(method, args)
 
     async def _unsubscribe(self, method: str, *args: Any) -> None:
         """Invoke an Unsubscribe* hub method and forget the matching subscription."""
         subscribe_method = method.replace("Unsubscribe", "Subscribe", 1)
         self._subscriptions.discard((subscribe_method, args))
-        if self.connected:
-            self._notify_raw("out", method, list(args))
-            await self._client.send(method, list(args))
+        await self._send_if_connected(method, args)
+
+    async def _send_if_connected(self, method: str, args: tuple) -> None:
+        """Send now if the hub is up. A connection that drops mid-send is not the caller's error:
+        the registry already holds the change and the next (re)connect replays it."""
+        client = self._client
+        if not self.connected or client is None:
+            return
+        self._notify_raw("out", method, list(args))
+        try:
+            await client.send(method, list(args))
+        except Exception as exc:
+            logger.warning("Could not send %s%r (%s); the next reconnect applies it",
+                           method, args, _redact(str(exc)) or type(exc).__name__)
 
     # -- event dispatch ----------------------------------------------------------
 
@@ -221,6 +249,8 @@ class BaseHub:
         # reconnects seamless.
         # Iterate a copy: a subscribe call can add to the set while a replay is awaiting.
         for method, args in list(self._subscriptions):
+            if (method, args) not in self._subscriptions:
+                continue  # unsubscribed while an earlier replay was awaiting: do not bring it back
             try:
                 self._notify_raw("out", method, list(args))
                 await self._client.send(method, list(args))

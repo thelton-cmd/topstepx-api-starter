@@ -127,6 +127,10 @@ class DashboardState:
     def apply_position(self, payload) -> str | None
     def apply_order(self, payload) -> None
     def apply_trade(self, payload) -> None
+    def change_mark(self) -> int                                  # take before asking the API for a snapshot
+    def reconcile_open(self, positions, orders, mark) -> None     # after a user-hub reconnect: drop what the API no longer
+                                                                  # lists, update the rest, keep what an event changed since mark
+    def oldest_order_time(self) -> datetime | None
     # bars
     def set_bar_seconds(self, seconds: int) -> None               # the chart's bar size; live ticks need it to start a candle
     def set_bars(self, contract_id, bars: list[Bar]) -> int       # MERGES an API window: it replaces the stored candles in the span it covers; returns new times added
@@ -257,8 +261,13 @@ class Session:
     async def load_due_bars(self) -> int                      # every contract with no history yet (startup, new watch, new
                                                               # position, new bar size) or marked for a gap fill (market-hub
                                                               # reconnect, becoming the focus); failures wait 5 s doubling to 60 s
-    async def keep_bars_loaded(self) -> None                  # load_due_bars once a second. It never polls: a pass with
-                                                              # nothing due makes no request. Candles come from the stream.
+    async def resync_account(self) -> bool                    # due only after a user-hub RECONNECT: fetch open positions,
+                                                              # working orders (+ suspended legs) and fills, then
+                                                              # state.reconcile_open; a failure retries (5 s doubling to 60 s)
+                                                              # and the banner says the page may be out of date
+    async def keep_synced(self) -> None                       # the one background loop: resync_account + load_due_bars once
+                                                              # a second. It never polls: a pass with nothing due makes no
+                                                              # request. Candles and account events come from the hubs.
     async def reload_bars(self) -> None                       # replay rewind (ReplayDriver.on_rewind): clear and load again
 async def run(args) -> None                                   # build Session, start, serve, wait, stop
 ```

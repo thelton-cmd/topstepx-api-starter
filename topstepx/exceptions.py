@@ -26,14 +26,20 @@ class AuthenticationError(TopstepXError):
 
 
 class RateLimitError(TopstepXError):
-    """The API returned HTTP 429 even after automatic retries with backoff."""
+    """The API returned HTTP 429 and the request was not sent again.
 
-    def __init__(self, endpoint: str, retry_after: float | None = None):
+    ``retried`` is False when the kit did not retry at all: an order (it must go out when it was
+    sent or not at all), a login, or a wait the server asked for that is too long to sit through.
+    """
+
+    def __init__(self, endpoint: str, retry_after: float | None = None, retried: bool = True):
         self.endpoint = endpoint
         self.retry_after = retry_after
+        self.retried = retried
         hint = f" Server suggested waiting {retry_after:.0f}s." if retry_after else ""
+        outcome = "and automatic retries were exhausted" if retried else "and the request was not sent again"
         super().__init__(
-            f"Rate limit hit on {endpoint} and automatic retries were exhausted.{hint} "
+            f"Rate limit hit on {endpoint} {outcome}.{hint} "
             "Slow down your request rate (History/retrieveBars: 50 requests per 30s; "
             "all other endpoints: 200 per 60s)."
         )

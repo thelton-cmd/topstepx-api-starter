@@ -10,13 +10,25 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import threading
 from datetime import datetime, timedelta, timezone
 
 import httpx
 
 from .config import Settings
-from .exceptions import AuthenticationError, TopstepXError
+from .exceptions import AuthenticationError, RateLimitError, TopstepXError
+
+
+def retry_after_seconds(response: httpx.Response) -> float | None:
+    """The Retry-After header as a positive number of seconds, or None when it is missing,
+    a date, or not a usable number."""
+    value = response.headers.get("Retry-After")
+    try:
+        seconds = float(value) if value else None
+    except ValueError:
+        return None
+    return seconds if seconds is not None and math.isfinite(seconds) and seconds > 0 else None
 
 
 class TokenManager:
@@ -79,6 +91,10 @@ class TokenManager:
             ) from exc
         if response.status_code == 401:
             raise AuthenticationError()
+        if response.status_code == 429:
+            # Not retried here: this runs under the token lock, and the callers (REST calls,
+            # hub reconnects) already decide when to try again.
+            raise RateLimitError("/Auth/loginKey", retry_after_seconds(response), retried=False)
         if response.status_code != 200:
             raise TopstepXError(
                 f"Login request failed with HTTP {response.status_code}: {response.text[:200]}"

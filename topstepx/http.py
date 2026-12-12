@@ -6,24 +6,33 @@ whole API:
 
 - attaches a fresh Bearer token from TokenManager
 - on 401: forces one re-login and retries once
-- on 429: exponential backoff (1s, 2s, 4s), honoring Retry-After
+- on 429: waits and retries up to 3 times: Retry-After when the server sends it, otherwise
+  1s, 2s, 4s, always with a little jitter on top. A Retry-After longer than 30s is reported
+  at once instead of blocking, and an order (/Order/place, /Order/modify) is never sent
+  again automatically: it goes out when the trader sent it or not at all.
   (limits: History/retrieveBars 50 req/30s, all other endpoints 200 req/60s)
 - on success=false: raises ApiError with the gateway's error code
 """
 
 from __future__ import annotations
 
+import random
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable
 
 import httpx
 
-from .auth import TokenManager
+from .auth import TokenManager, retry_after_seconds
 from .config import Settings
 from .exceptions import ApiError, AuthenticationError, RateLimitError, TopstepXError
 
 MAX_RATE_LIMIT_RETRIES = 3
+MAX_RETRY_WAIT = 30.0  # seconds; a longer Retry-After raises RateLimitError instead of blocking the caller
+RETRY_JITTER = 0.25  # each wait is stretched by up to this fraction, so limited clients do not retry in step
+# A rate-limited order is never sent again automatically: a retry could put it in the market
+# seconds after the trader sent it.
+NO_RETRY_PATHS = frozenset({"/Order/place", "/Order/modify"})
 
 
 class ApiHttp:
@@ -103,11 +112,17 @@ class ApiHttp:
                 continue
 
             if response.status_code == 429:
+                asked = retry_after_seconds(response)
+                if path in NO_RETRY_PATHS:
+                    raise RateLimitError(path, asked, retried=False)
                 if rate_limit_tries >= MAX_RATE_LIMIT_RETRIES:
-                    raise RateLimitError(path, _retry_after(response))
-                delay = _retry_after(response) or float(2**rate_limit_tries)
+                    raise RateLimitError(path, asked)
+                if asked is not None and asked > MAX_RETRY_WAIT:
+                    raise RateLimitError(path, asked, retried=rate_limit_tries > 0)
+                delay = asked if asked is not None else float(2**rate_limit_tries)
                 rate_limit_tries += 1
-                time.sleep(delay)
+                # Never sooner than the server asked: the jitter only adds.
+                time.sleep(delay * random.uniform(1.0, 1.0 + RETRY_JITTER))
                 continue
 
             if response.status_code != 200:
@@ -144,11 +159,3 @@ class ApiHttp:
 
     def close(self) -> None:
         self._client.close()
-
-
-def _retry_after(response: httpx.Response) -> float | None:
-    value = response.headers.get("Retry-After")
-    try:
-        return float(value) if value else None
-    except ValueError:
-        return None

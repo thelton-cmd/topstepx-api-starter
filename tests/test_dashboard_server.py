@@ -699,7 +699,7 @@ class QuietHub:
     async def _nothing(self, contract_id):
         return None
 
-    subscribe_depth = unsubscribe_depth = subscribe_trades = unsubscribe_trades = _nothing
+    subscribe_depth = unsubscribe_depth = subscribe_trades = unsubscribe_trades = subscribe_quotes = _nothing
 
 
 def history_session(client, market=None):
@@ -787,7 +787,7 @@ def test_session_retries_a_failed_history_load_later_instead_of_hammering():
         assert await session.load_due_bars() == 0
         failures, retry_at = session._bars_retry[ES.id]
         message = state.snapshot()["last_error"]
-        assert failures == 1 and 0 < retry_at - time.monotonic() <= app.BARS_RETRY_SECONDS
+        assert failures == 1 and 0 < retry_at - time.monotonic() <= app.RETRY_SECONDS
         assert "Chart history failed to load" in message and "gateway busy" in message and "5s" in message
         assert await session.load_due_bars() == 0 and len(client.calls) == 1  # not again until the wait is over
 
@@ -1077,3 +1077,117 @@ def test_launcher_and_package_never_hardcode_an_order():
         source = (ROOT / "dashboard" / name).read_text(encoding="utf-8")
         for call in ("place_order", "cancel_order", "modify_order", "close_position", "partial_close_position"):
             assert call not in source, f"dashboard/{name} must not send orders itself ({call})"
+
+
+# -- positions, orders and fills are reconciled with the API after a user-hub reconnect ----------
+
+
+class AccountClient(HistoryClient):
+    """Adds the account lookups a seed or a resync makes."""
+
+    def __init__(self):
+        super().__init__()
+        self.positions: list[dict] = []
+        self.orders: list[dict] = []
+        self.searched: list[dict] = []   # what Order/search returns (every status)
+        self.fills: list[dict] = []
+        self.lookups: list[str] = []
+        self.lookup_failures = 0
+        self.orders_since = None
+
+    def _answer(self, name, rows):
+        from topstepx import TopstepXError
+
+        self.lookups.append(name)
+        if self.lookup_failures:
+            self.lookup_failures -= 1
+            raise TopstepXError("gateway busy")
+        return [types.SimpleNamespace(raw=dict(row), status=row.get("status")) for row in rows]
+
+    def search_open_positions(self, account_id):
+        return self._answer("positions", self.positions)
+
+    def search_open_orders(self, account_id):
+        return self._answer("open orders", self.orders)
+
+    def search_orders(self, account_id, start):
+        self.orders_since = start
+        return self._answer("orders", self.searched)
+
+    def search_trades(self, account_id, start):
+        return self._answer("fills", self.fills)
+
+
+def working(order_id, status=1, created="2026-10-26T13:00:00+00:00"):
+    return {"id": order_id, "accountId": PRACTICE.id, "contractId": ES.id, "status": status, "type": 1, "side": 0,
+            "size": 1, "limitPrice": 4990.0, "creationTimestamp": created}
+
+
+def test_session_reconciles_the_account_after_a_user_hub_reconnect():
+    client = AccountClient()
+    session, state = history_session(client, market=QuietHub())
+    state.set_accounts([PRACTICE, FUNDED])
+    state.select_account(PRACTICE.id)
+    session.account_id = PRACTICE.id
+    # What the page showed when the connection dropped.
+    state.apply_position({"accountId": PRACTICE.id, "contractId": ES.id, "type": 1, "size": 2, "averagePrice": 5000.0})
+    state.apply_position({"accountId": PRACTICE.id, "contractId": NQ.id, "type": 2, "size": 1, "averagePrice": 18000.0})
+    state.apply_order(working(1, created="2026-10-25T20:00:00+00:00"))   # placed the evening before
+    state.apply_order(working(2, status=8))                              # a suspended bracket leg
+    # What the API says now: NQ closed, ES is 3, order 1 filled, order 3 is new, leg 2 is gone, leg 4 is new.
+    client.positions = [{"accountId": PRACTICE.id, "contractId": ES.id, "type": 1, "size": 3, "averagePrice": 5001.0}]
+    client.orders = [working(3)]
+    client.searched = [working(1, status=2), working(4, status=8), working(9, status=3)]
+    client.fills = [{"id": 77, "accountId": PRACTICE.id, "contractId": ES.id, "side": 0, "size": 1, "price": 5002.0,
+                     "fees": 1.0, "creationTimestamp": "2026-10-26T15:00:00Z"}]
+
+    async def go():
+        session._on_user_connection(True)   # the first connect: the seed is current
+        assert await session.resync_account() is False and client.lookups == []
+        session._on_user_connection(False)
+        assert state.snapshot()["connection"]["user"] is False
+        session._on_user_connection(True)   # back after a drop
+
+        client.lookup_failures = 1          # the API is not answering yet
+        assert await session.resync_account() is False
+        assert "may be out of date" in state.snapshot()["last_error"] and "5s" in state.snapshot()["last_error"]
+        assert sorted(p["contract_id"] for p in state.snapshot()["positions"]) == sorted([ES.id, NQ.id])  # untouched
+        attempts = len(client.lookups)
+        assert await session.resync_account() is False and len(client.lookups) == attempts   # not before the wait is over
+
+        session._resync = (session._resync[0], 0.0)   # the wait is over
+        assert await session.resync_account() is True
+        attempts = len(client.lookups)
+        assert await session.resync_account() is False and len(client.lookups) == attempts   # done until the next reconnect
+
+    asyncio.run(go())
+    snap = state.snapshot()
+    assert [(p["contract_id"], p["size"]) for p in snap["positions"]] == [(ES.id, 3)]
+    assert sorted((o["id"], o["status"]) for o in snap["orders"]) == [(3, "OPEN"), (4, "SUSPENDED")]
+    assert [t["id"] for t in snap["trades"]] == [77] and snap["last_error"] is None
+    assert client.orders_since == utc(2026, 10, 25, 20)   # far enough back to confirm the oldest order shown
+    assert snap["connection"]["user"] is True
+
+
+def test_session_resync_is_dropped_when_the_account_changes_meanwhile():
+    client = AccountClient()
+    session, state = history_session(client, market=QuietHub())
+    state.set_accounts([PRACTICE, FUNDED])
+    state.select_account(PRACTICE.id)
+    session.account_id = PRACTICE.id
+    state.apply_position({"accountId": PRACTICE.id, "contractId": ES.id, "type": 1, "size": 2, "averagePrice": 5000.0})
+    plain = client.search_trades
+
+    def switch_then_answer(account_id, start):
+        session.account_id = FUNDED.id   # the trader picks another account while the lookups are in flight
+        return plain(account_id, start)
+
+    client.search_trades = switch_then_answer
+
+    async def go():
+        session._on_user_connection(True)
+        session._on_user_connection(True)
+        return await session.resync_account()
+
+    assert asyncio.run(go()) is False
+    assert [p["contract_id"] for p in state.snapshot()["positions"]] == [ES.id]   # the old snapshot was not applied

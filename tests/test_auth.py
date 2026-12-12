@@ -1,9 +1,9 @@
 import httpx
 import pytest
 
-from topstepx.auth import TokenManager
+from topstepx.auth import TokenManager, retry_after_seconds
 from topstepx.config import load_settings
-from topstepx.exceptions import AuthenticationError, TopstepXError
+from topstepx.exceptions import AuthenticationError, RateLimitError, TopstepXError
 
 from .conftest import make_jwt
 
@@ -84,3 +84,27 @@ def test_placeholder_env_values_rejected(monkeypatch, tmp_path):
     monkeypatch.setenv("TOPSTEPX_API_KEY", "your_api_key_here")
     with pytest.raises(TopstepXError, match="Missing credentials"):
         load_settings(dotenv_path=str(tmp_path / "nonexistent.env"))
+
+
+def test_rate_limited_login_raises_rate_limit_error_without_retrying(settings, mock_client_factory):
+    attempts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(request.url.path)
+        return httpx.Response(429, headers={"Retry-After": "12"})
+
+    tokens = TokenManager(settings, http_client=mock_client_factory(handler))
+    with pytest.raises(RateLimitError, match="/Auth/loginKey") as caught:
+        tokens.get_token()
+    assert attempts == ["/Auth/loginKey"]
+    assert caught.value.retry_after == 12.0 and caught.value.retried is False
+    assert isinstance(caught.value, TopstepXError)
+
+
+@pytest.mark.parametrize(("header", "expected"), [
+    ("7", 7.0), ("0.5", 0.5), (None, None), ("", None), ("0", None), ("-3", None),
+    ("inf", None), ("nan", None), ("soon", None), ("Wed, 21 Oct 2026 07:28:00 GMT", None),
+])
+def test_retry_after_seconds_accepts_only_positive_finite_numbers(header, expected):
+    response = httpx.Response(429, headers={} if header is None else {"Retry-After": header})
+    assert retry_after_seconds(response) == expected

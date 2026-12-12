@@ -101,6 +101,15 @@ class RiskBook:
         self.positions[contract_id] = OpenPosition(contract_id, signed, float(p.get("averagePrice") or 0.0))
         return contract_id
 
+    def replace_positions(self, payloads: list) -> list[str]:
+        """Start over from a fresh list of open positions. Returns their contract IDs.
+
+        Use after the user stream reconnects: a position that closed while the connection was
+        down sends no event afterwards, so it has to be dropped by comparing with the API.
+        """
+        self.positions.clear()
+        return [cid for cid in (self.apply_position(p) for p in payloads) if cid]
+
     def apply_trade(self, payload: object) -> None:
         """Add a fill's realized P&L and costs once (fills can arrive by REST and stream)."""
         t = unwrap(payload)
@@ -196,9 +205,28 @@ async def main() -> None:
         async def on_position(payload: object) -> None:
             await watch_prices(book.apply_position(payload))
 
+        # ── [reconnect] Catch up on what was missed while offline ─────
+        # The hub reconnects and re-subscribes by itself, but it does not resend events from
+        # the gap. After a reconnect, ask the API what is open now and which fills happened.
+        user_stream = {"was_up": False, "reload": False}
+
+        def on_user_connection(connected: bool) -> None:
+            if connected and user_stream["was_up"]:
+                user_stream["reload"] = True
+            user_stream["was_up"] = user_stream["was_up"] or connected
+
+        async def reload_account() -> None:
+            positions = await asyncio.to_thread(client.search_open_positions, account.id)
+            trades = await asyncio.to_thread(client.search_trades, account.id, since)
+            for contract_id in book.replace_positions([p.raw for p in positions]):
+                await watch_prices(contract_id)
+            for trade in trades:
+                book.apply_trade(trade.raw)  # fills already counted are skipped by their ID
+
         market.on_quote(lambda contract_id, quote: book.apply_quote(contract_id, quote.last_price))
         user.on_position(on_position)
         user.on_user_trade(book.apply_trade)
+        user.on_connection_change(on_user_connection)
 
         await market.start()
         await user.start()
@@ -220,6 +248,14 @@ async def main() -> None:
         loop = asyncio.get_running_loop()
         stop_at = loop.time() + args.seconds if args.seconds else None
         while stop_at is None or loop.time() < stop_at:
+            if user_stream["reload"]:
+                user_stream["reload"] = False
+                try:
+                    await reload_account()
+                    print("Reconnected: positions and fills reloaded from the API.")
+                except TopstepXError as exc:
+                    user_stream["reload"] = True  # try again on the next pass
+                    print(f"Reconnected, but the reload failed ({exc}). Numbers may be out of date; trying again.")
             for message in book.check(args.max_loss, args.max_contracts):
                 print(message)
             print(f"{datetime.now(timezone.utc):%H:%M:%S}  {book.status_line()}")

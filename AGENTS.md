@@ -148,7 +148,9 @@ models.py, enums.py, exceptions.py are shared leaves
 
 - **REST:** every gateway endpoint is a `POST` that returns a `{success, errorCode, errorMessage, ...}`
   envelope. `ApiHttp.post()` attaches the token, re-logs-in once on 401, backs off on 429, and
-  raises `ApiError` on `success: false`. Each `TopstepXClient` method is a ~5-line wrapper:
+  raises `ApiError` on `success: false`. A rate-limited order (`/Order/place`, `/Order/modify`) is
+  never sent again automatically: it raises `RateLimitError` at once, so an order cannot reach the
+  market late. Keep it that way. Each `TopstepXClient` method is a ~5-line wrapper:
   build the body → `post()` → parse into a dataclass. Add new endpoints the same way.
 - **Auth:** `TokenManager.get_token()` logs in lazily with the API key and refreshes ~30 minutes
   before the ~24h token expires. REST and both hubs share it.
@@ -157,7 +159,9 @@ models.py, enums.py, exceptions.py are shared leaves
   `subscribe_*(account_id)`). Callbacks may be sync or async. Quotes are partial updates: each
   carries only the fields that changed (the rest are `None`), so keep the last value seen per
   field (examples 04 and 10). Reconnects re-subscribe automatically, and a callback exception is
-  logged without killing the stream. `UserHub` callbacks receive the raw payload dict, which may
+  logged without killing the stream. The hubs do not resend events from the time a connection was
+  down: after a reconnect (`on_connection_change`), reload that state over REST and replace what
+  you hold, the way `Session.resync_account` in `dashboard/app.py` and example 10 do. `UserHub` callbacks receive the raw payload dict, which may
   be wrapped as `{"action": ..., "data": {...}}` (see `unwrap()` in example 10).
 - **History once, then the stream.** Never poll `History/retrieveBars` to keep bars current:
   repeated history requests are the expensive kind for the gateway and the quickest way to a 429.

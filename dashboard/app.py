@@ -9,6 +9,10 @@ Chart bars: History/retrieveBars is asked once per contract for its window of hi
 that the market hub's trade ticks and quotes build the candles (``DashboardState.apply_bar_tick``).
 The API is asked again only for older bars when the chart is scrolled back, for the few bars
 missed across a market-hub reconnect, and when a contract becomes the focus. Nothing polls it.
+
+Account state: positions, working orders and fills are seeded over REST and then follow the user
+hub. The hub does not replay what it sent while the connection was down, so after a user-hub
+reconnect they are reconciled against a fresh REST snapshot (``Session.resync_account``).
 """
 
 from __future__ import annotations
@@ -39,8 +43,8 @@ from .state import DashboardState  # noqa: E402
 UNITS = {name: (BarUnit[name.upper()], seconds) for name, seconds in UNIT_SECONDS.items()}
 MAX_BARS = 5000          # per contract; the gateway allows up to 20,000 per request
 MAX_UNIT_NUMBER = 1000
-BARS_RETRY_SECONDS = 5.0       # wait after a failed history request, doubling each time it fails again
-BARS_RETRY_MAX_SECONDS = 60.0
+RETRY_SECONDS = 5.0            # wait after a failed history load or account resync, doubling each time
+RETRY_MAX_SECONDS = 60.0
 
 
 def parse_timeframe(unit: object, unit_number: object, bars: object) -> dict:
@@ -138,6 +142,8 @@ class Session:
         self._bars_backfill: set[str] = set()      # loaded contracts that need the bars since their newest API bar
         self._bars_retry: dict[str, tuple[int, float]] = {}   # contract id -> (failures, monotonic time to try again)
         self._market_was_up = False
+        self._user_was_up = False
+        self._resync: tuple[int, float] | None = None   # (failures, monotonic time to try): an account resync is due
         if self.replay is not None:
             self.replay.on_rewind = self.reload_bars   # the stream starts over, so the candles must too
         self._quotes_subscribed: set[str] = set()
@@ -173,7 +179,7 @@ class Session:
         self.market.on_trade(self.state.apply_trades)
         self.market.on_depth(self.state.apply_depth)
         self.market.on_connection_change(self._on_market_connection)
-        self.user.on_connection_change(lambda ok: self.state.set_connection("user", ok))
+        self.user.on_connection_change(self._on_user_connection)
         self.user.on_account(self.state.apply_account_event)
         self.user.on_position(self._on_position)
         self.user.on_order(self.state.apply_order)
@@ -235,32 +241,88 @@ class Session:
 
     # -- account switching -----------------------------------------------------------------
 
-    async def _seed_account(self, account_id: int) -> None:
-        """Seed positions, open orders and fills from REST so the page is filled before events arrive."""
+    async def _fetch_account(self, account_id: int, orders_since: datetime | None = None,
+                             strict: bool = False) -> tuple[list[dict], list[dict], list[dict]]:
+        """Open positions, working orders and fills since ``since`` from REST, as raw payloads.
+
+        ``strict`` makes a failed lookup of suspended orders an error (a resync must not take
+        a lookup that failed for a list that is empty); seeding only reports it.
+        """
         since = getattr(self.state, "since", None) or self.since
-        positions = await asyncio.to_thread(self.client.search_open_positions, account_id)
-        for position in positions:
-            self.state.apply_position(position.raw)
-        open_orders = await asyncio.to_thread(self.client.search_open_orders, account_id)
-        for order in open_orders:
-            self.state.apply_order(order.raw)
+        positions = [p.raw for p in await asyncio.to_thread(self.client.search_open_positions, account_id)]
+        orders = [o.raw for o in await asyncio.to_thread(self.client.search_open_orders, account_id)]
         # Order/searchOpen leaves out Suspended bracket legs (exits waiting for their entry to fill);
-        # today's Order/search includes them, so Flatten all / Cancel all see them from the start.
+        # Order/search includes them, so Flatten all / Cancel all see them from the start.
         search_orders = getattr(self.client, "search_orders", None)
         if callable(search_orders):
             try:
-                for order in await asyncio.to_thread(search_orders, account_id, since):
-                    if order.status == OrderStatus.SUSPENDED:
-                        self.state.apply_order(order.raw)
+                found = await asyncio.to_thread(search_orders, account_id, min(since, orders_since or since))
+                orders += [o.raw for o in found if o.status == OrderStatus.SUSPENDED]
             except Exception as exc:  # noqa: BLE001 - seeding extras must never stop startup
+                if strict:
+                    raise
                 print(f"[dashboard] could not load suspended orders: {type(exc).__name__}: {exc}", file=sys.stderr)
-        trades = await asyncio.to_thread(self.client.search_trades, account_id, since)
+        trades = [t.raw for t in await asyncio.to_thread(self.client.search_trades, account_id, since)]
+        return positions, orders, trades
+
+    async def _seed_account(self, account_id: int) -> None:
+        """Seed positions, open orders and fills from REST so the page is filled before events arrive."""
+        positions, orders, trades = await self._fetch_account(account_id)
+        for position in positions:
+            self.state.apply_position(position)
+        for order in orders:
+            self.state.apply_order(order)
         for trade in trades:
-            self.state.apply_trade(trade.raw)
+            self.state.apply_trade(trade)
         for contract_id in self.state.position_contract_ids():
             await self._know_contract(contract_id)
             if self._started:
                 await self._watch_quotes(contract_id)
+
+    def _on_user_connection(self, ok: bool) -> None:
+        self.state.set_connection("user", ok)
+        if ok and self._user_was_up:
+            self._resync = (0, 0.0)   # back after a drop: fills, cancels and position changes may have been missed
+        self._user_was_up = self._user_was_up or ok
+
+    async def resync_account(self) -> bool:
+        """After a user-hub reconnect: make positions, working orders and fills match the API again.
+
+        Does nothing unless a resync is due. True when the state was reconciled. A failed attempt
+        is tried again later, and the page says that what it shows may be out of date.
+        """
+        if self._resync is None or time.monotonic() < self._resync[1]:
+            return False
+        failures, account_id = self._resync[0], self.account_id
+        self._resync = None   # a reconnect while this one is fetching asks again
+        if account_id is None:
+            return False
+        mark = self.state.change_mark()
+        oldest = self.state.oldest_order_time()   # look back far enough to confirm every order shown
+        try:
+            positions, orders, trades = await self._fetch_account(account_id, orders_since=oldest, strict=True)
+            if account_id != self.account_id:
+                return False   # the account was switched meanwhile; the switch loaded the new one
+            self.state.reconcile_open(positions, orders, mark)
+            for trade in trades:
+                self.state.apply_trade(trade)
+            for contract_id in self.state.position_contract_ids():
+                await self._watch_quotes(contract_id)
+        except Exception as exc:  # noqa: BLE001 - never let a failed resync stop the loop
+            delay = min(RETRY_SECONDS * 2 ** failures, RETRY_MAX_SECONDS)
+            if self._resync is None:
+                self._resync = (failures + 1, time.monotonic() + delay)
+            detail = str(exc) if isinstance(exc, TopstepXError) else f"{type(exc).__name__}: {exc}"
+            self.state.set_error(f"Reconnected, but positions and orders could not be reloaded: {detail}. "
+                                 f"What is shown may be out of date (trying again in {delay:.0f}s).")
+            return False
+        self._clear_error_if_settled()
+        return True
+
+    def _clear_error_if_settled(self) -> None:
+        """Drop the banner once nothing is waiting to be retried."""
+        if not self._bars_retry and (self._resync is None or self._resync[0] == 0):
+            self.state.set_error(None)
 
     async def _subscribe_account(self, account_id: int) -> None:
         await self.user.subscribe_orders(account_id)
@@ -376,12 +438,11 @@ class Session:
             self.state.set_bars(contract_id, bars)
             self._bars_backfill.discard(contract_id)
             self._bars_retry.pop(contract_id, None)
-            if not self._bars_retry:
-                self.state.set_error(None)
+            self._clear_error_if_settled()
             return True
         except Exception as exc:  # one failed request never stops the loader; it is tried again later
             failures = self._bars_retry.get(contract_id, (0, 0.0))[0] + 1
-            delay = min(BARS_RETRY_SECONDS * 2 ** (failures - 1), BARS_RETRY_MAX_SECONDS)
+            delay = min(RETRY_SECONDS * 2 ** (failures - 1), RETRY_MAX_SECONDS)
             self._bars_retry[contract_id] = (failures, time.monotonic() + delay)
             detail = str(exc) if isinstance(exc, TopstepXError) else f"{type(exc).__name__}: {exc}"
             self.state.set_error(f"Chart history failed to load for {contract_id}: {detail} (trying again in {delay:.0f}s)")
@@ -405,14 +466,19 @@ class Session:
                 loaded += await self.load_bars(contract_id)
         return loaded
 
-    async def keep_bars_loaded(self) -> None:
-        """Load each contract's history once, then leave the candles to the market hub.
+    async def keep_synced(self) -> None:
+        """The session's one background loop: do whatever REST work has become due, once a second.
 
-        This loop does not poll: a pass that finds nothing due makes no request. See
-        ``load_due_bars`` for what makes a contract due.
+        It does not poll. A pass that finds nothing due makes no request: the account is
+        reloaded only after a user-hub reconnect (``resync_account``), and chart history only
+        when ``load_due_bars`` says a contract needs it.
         """
         while True:
-            await self.load_due_bars()
+            for step in (self.resync_account, self.load_due_bars):
+                try:
+                    await step()
+                except Exception as exc:  # noqa: BLE001 - the loop must outlive any one failure
+                    print(f"[dashboard] background sync failed: {type(exc).__name__}: {exc}", file=sys.stderr)
             await asyncio.sleep(1.0)
 
     async def reload_bars(self) -> None:
@@ -424,7 +490,7 @@ class Session:
 
     async def set_timeframe(self, unit: object, unit_number: object, bars: object) -> dict:
         """Change the chart bars for every watched contract. The focus contract reloads right away;
-        the others reload on the next pass of ``keep_bars_loaded``."""
+        the others reload on the next pass of ``keep_synced``."""
         timeframe = parse_timeframe(unit, unit_number, bars)
         if timeframe != self.timeframe:
             self.timeframe = timeframe
@@ -485,7 +551,7 @@ async def run(args, announce: Callable[[Session, str], None] | None = None) -> N
         if not args.no_open:
             webbrowser.open(url)
 
-        loader = asyncio.create_task(session.keep_bars_loaded(), name="dashboard-bars")
+        loader = asyncio.create_task(session.keep_synced(), name="dashboard-sync")
         try:
             if args.seconds:
                 await asyncio.sleep(args.seconds)

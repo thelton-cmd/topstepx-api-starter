@@ -186,3 +186,12 @@ def test_alerts_fire_once_and_clear():
 
     book.apply_position({"contractId": ES_SPEC.id, "type": 1, "size": 4, "averagePrice": 5000.0})
     assert book.check(max_loss=None, max_contracts=3) == ["ALERT  4 open contracts exceeds 3"]
+
+
+def test_replace_positions_drops_what_closed_while_the_stream_was_down():
+    book = make_book()
+    book.apply_position({"contractId": ES_SPEC.id, "type": 1, "size": 2, "averagePrice": 5000.0})
+    book.apply_position({"contractId": "CON.F.US.ENQ.Z26", "type": 2, "size": 1, "averagePrice": 18000.0})
+    kept = book.replace_positions([{"contractId": ES_SPEC.id, "type": 1, "size": 3, "averagePrice": 5001.0}])
+    assert kept == [ES_SPEC.id] and list(book.positions) == [ES_SPEC.id] and book.open_contracts == 3
+    assert book.replace_positions([]) == [] and book.positions == {}

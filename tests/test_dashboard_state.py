@@ -643,3 +643,54 @@ def test_api_bars_replace_what_the_stream_built_in_the_span_they_cover():
     # Older pages loaded by scrolling back do not move the "newest API bar" marker.
     state.add_history(ES.id, [bar(utc(2026, 10, 26, 13, 55))])
     assert state.synced_time(ES.id) == ts(2026, 10, 26, 14, 15) and state.candle_count(ES.id) == 5
+
+
+# -- reconciling with the API after a user-hub reconnect ---------------------------------------
+
+
+def open_order(order_id: int, created: str | None = None, status: int = 1) -> dict:
+    return {"id": order_id, "contractId": ES.id, "status": status, "type": 1, "side": 0, "size": 1,
+            "limitPrice": 4990.0, "creationTimestamp": created}
+
+
+def test_reconcile_open_drops_what_the_api_no_longer_lists():
+    state = make_state()
+    state.apply_position({"contractId": ES.id, "type": 1, "size": 2, "averagePrice": 5000.0})
+    state.apply_position({"contractId": NQ.id, "type": 2, "size": 1, "averagePrice": 18000.0})
+    state.apply_order(open_order(1, "2026-10-26T13:00:00Z"))
+    state.apply_order(open_order(2, "2026-10-25T20:00:00+00:00"))
+    assert state.oldest_order_time() == utc(2026, 10, 25, 20)
+
+    # While the stream was down: NQ closed, order 1 filled, ES grew to 3 and order 3 was placed.
+    state.reconcile_open(
+        [{"contractId": ES.id, "type": 1, "size": 3, "averagePrice": 5001.0}],
+        [open_order(2), open_order(3)],
+        state.change_mark(),
+    )
+    snap = state.snapshot()
+    assert [(p["contract_id"], p["size"], p["average_price"]) for p in snap["positions"]] == [(ES.id, 3, 5001.0)]
+    assert sorted(o["id"] for o in snap["orders"]) == [2, 3]
+    assert snap["totals"]["open_contracts"] == 3
+
+    state.reconcile_open([], [], state.change_mark())  # flat and no working orders
+    assert state.snapshot()["positions"] == [] and state.snapshot()["orders"] == []
+    assert state.oldest_order_time() is None
+
+
+def test_reconcile_open_keeps_what_a_live_event_changed_after_the_snapshot_was_requested():
+    state = make_state()
+    state.apply_position({"contractId": ES.id, "type": 1, "size": 2, "averagePrice": 5000.0})
+    state.apply_order(open_order(1))
+    mark = state.change_mark()  # the snapshot is requested here...
+    state.apply_position({"contractId": ES.id, "type": 1, "size": 0})  # ...then the stream says ES closed,
+    state.apply_order(open_order(5))  # a new order is working,
+    state.apply_order(open_order(1, status=2))  # and order 1 filled.
+
+    # The snapshot was taken before those events, so it still shows the old picture.
+    state.reconcile_open([{"contractId": ES.id, "type": 1, "size": 2, "averagePrice": 5000.0}], [open_order(1)], mark)
+    snap = state.snapshot()
+    assert snap["positions"] == [] and [o["id"] for o in snap["orders"]] == [5]
+
+    # A later reconcile starts from its own mark and trusts its snapshot again.
+    state.reconcile_open([], [], state.change_mark())
+    assert state.snapshot()["orders"] == []

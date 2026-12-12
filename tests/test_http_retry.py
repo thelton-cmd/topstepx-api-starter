@@ -21,6 +21,7 @@ def tokens(settings, mock_client_factory):
 def no_sleep(monkeypatch):
     sleeps = []
     monkeypatch.setattr(http_module.time, "sleep", sleeps.append)
+    monkeypatch.setattr(http_module.random, "uniform", lambda low, high: low)  # no jitter unless a test asks
     return sleeps
 
 
@@ -102,3 +103,74 @@ def test_error_envelope_raises_api_error(settings, tokens):
 
     with pytest.raises(ApiError, match="errorCode=8"):
         make_api(settings, tokens, handler).post("/Order/place")
+
+
+def test_429_jitter_only_ever_adds_to_the_wait(settings, tokens, no_sleep, monkeypatch):
+    monkeypatch.setattr(http_module.random, "uniform", lambda low, high: high)  # the longest it can be
+    attempts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(1)
+        if len(attempts) == 1:
+            return httpx.Response(429, headers={"Retry-After": "8"})
+        if len(attempts) == 2:
+            return httpx.Response(429)
+        return httpx.Response(200, json={"success": True})
+
+    make_api(settings, tokens, handler).post("/History/retrieveBars")
+    assert no_sleep == [10.0, 2.5]  # 8s asked + 25%, then the 2s backoff + 25%; never below what was asked
+
+
+def test_429_with_a_long_retry_after_raises_instead_of_blocking(settings, tokens, no_sleep):
+    attempts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(1)
+        return httpx.Response(429, headers={"Retry-After": "3600"})
+
+    with pytest.raises(RateLimitError, match="waiting 3600s") as caught:
+        make_api(settings, tokens, handler).post("/History/retrieveBars")
+    assert attempts == [1] and no_sleep == []
+    assert caught.value.retry_after == 3600.0 and caught.value.retried is False
+
+
+@pytest.mark.parametrize("header", ["-5", "0", "inf", "nan", "soon", "Wed, 21 Oct 2026 07:28:00 GMT"])
+def test_429_ignores_a_retry_after_it_cannot_use(settings, tokens, no_sleep, header):
+    attempts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(1)
+        if len(attempts) == 1:
+            return httpx.Response(429, headers={"Retry-After": header})
+        return httpx.Response(200, json={"success": True})
+
+    make_api(settings, tokens, handler).post("/Contract/search")
+    assert no_sleep == [1.0]  # the ordinary backoff
+
+
+@pytest.mark.parametrize("path", ["/Order/place", "/Order/modify"])
+def test_429_never_sends_an_order_again(settings, tokens, no_sleep, path):
+    attempts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(1)
+        return httpx.Response(429, headers={"Retry-After": "1"})
+
+    with pytest.raises(RateLimitError, match="was not sent again") as caught:
+        make_api(settings, tokens, handler).post(path, {"accountId": 1})
+    assert attempts == [1] and no_sleep == []  # one attempt, no wait: it cannot reach the market late
+    assert caught.value.retried is False and caught.value.endpoint == path
+
+
+@pytest.mark.parametrize("path", ["/Order/cancel", "/Position/closeContract"])
+def test_429_still_retries_the_way_out(settings, tokens, no_sleep, path):
+    attempts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(1)
+        if len(attempts) == 1:
+            return httpx.Response(429)
+        return httpx.Response(200, json={"success": True})
+
+    assert make_api(settings, tokens, handler).post(path, {"accountId": 1})["success"] is True
+    assert len(attempts) == 2 and no_sleep == [1.0]

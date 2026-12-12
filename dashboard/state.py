@@ -341,6 +341,10 @@ class DashboardState:
         self.positions: dict[str, dict] = {}
         self.orders: dict[int, dict] = {}
         self.trades: dict[int, dict] = {}
+        # Every position/order update is numbered, so an API snapshot can tell which entries a
+        # live event has changed since the snapshot was requested (see reconcile_open).
+        self._changes = 0
+        self._changed_at: dict[tuple[str, object], int] = {}
         self.bars: dict[str, dict] = {}
         self.bar_seconds: int | None = None  # the chart's bar size; live ticks need it to start a candle
         self._trade_tick_at: dict[str, float] = {}  # newest trade tick time per contract, UTC seconds
@@ -521,6 +525,7 @@ class DashboardState:
         if not contract_id or not self._is_selected_account(p):
             return None
         with self._lock:
+            self._touch(("position", contract_id))
             if size == 0:
                 self.positions.pop(contract_id, None)
                 return contract_id
@@ -540,6 +545,7 @@ class DashboardState:
         if order_id is None or not self._is_selected_account(o):
             return
         with self._lock:
+            self._touch(("order", order_id))
             if o.get("status") not in OPEN_ORDER_STATUSES:
                 self.orders.pop(order_id, None)
                 return
@@ -555,6 +561,52 @@ class DashboardState:
                 "stop_price": o.get("stopPrice"),
                 "created": o.get("creationTimestamp"),
             }
+
+    def _touch(self, key: tuple[str, object]) -> None:
+        self._changes += 1  # the caller holds the lock
+        self._changed_at[key] = self._changes
+
+    def change_mark(self) -> int:
+        """Take this before asking the API for open positions and orders; pass it to ``reconcile_open``."""
+        with self._lock:
+            return self._changes
+
+    def oldest_order_time(self) -> datetime | None:
+        """Creation time of the oldest working order shown, or None."""
+        with self._lock:
+            times = [parse_time(o["created"]) for o in self.orders.values()]
+        times = [t if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in times if t is not None]
+        return min(times) if times else None
+
+    def reconcile_open(self, positions: list, orders: list, mark: int) -> None:
+        """Make the open positions and working orders match a fresh API snapshot.
+
+        For after a user-hub reconnect, when events were missed. Whatever the snapshot no longer
+        lists (a position closed, an order filled or cancelled during the outage) is removed and
+        the rest is updated. ``mark`` is ``change_mark()`` from before the snapshot was requested:
+        an entry a live event has changed since then is newer than the snapshot and is left as
+        the event set it.
+        """
+        with self._lock:
+            newer = {key for key, at in self._changed_at.items() if at > mark}
+            self._changed_at = {key: at for key, at in self._changed_at.items() if at > mark}
+        listed: set[tuple[str, object]] = set()
+        for payload in positions:
+            key = ("position", unwrap(payload).get("contractId"))
+            listed.add(key)
+            if key not in newer:
+                self.apply_position(payload)
+        for payload in orders:
+            key = ("order", unwrap(payload).get("id"))
+            listed.add(key)
+            if key not in newer:
+                self.apply_order(payload)
+        keep = listed | newer
+        with self._lock:
+            for contract_id in [c for c in self.positions if ("position", c) not in keep]:
+                del self.positions[contract_id]
+            for order_id in [o for o in self.orders if ("order", o) not in keep]:
+                del self.orders[order_id]
 
     def apply_trade(self, payload: object) -> None:
         """Record a fill once (fills can arrive by REST and by stream)."""

@@ -59,7 +59,7 @@ class RotatingTokens:
 def hub(monkeypatch) -> MarketHub:
     monkeypatch.setattr(base_module, "SignalRClient", FakeSignalRClient)
     hub = MarketHub(FakeTokens())
-    hub._client = hub._new_client()  # what each connection attempt does
+    hub._client = hub._build_client(FakeTokens().get_token())  # what each connection attempt does
     return hub
 
 
@@ -208,3 +208,121 @@ def test_pysignalr_logs_redact_token(caplog):
     )
     assert "abc.def.ghi" not in caplog.text
     assert "access_token=<redacted>" in caplog.text
+
+
+async def test_token_is_fetched_off_the_event_loop(monkeypatch):
+    import threading
+
+    monkeypatch.setattr(base_module, "SignalRClient", FakeSignalRClient)
+    on_loop_thread = []
+
+    class SlowTokens:
+        def get_token(self):  # the real one may log in over HTTP here
+            on_loop_thread.append(threading.current_thread() is threading.main_thread())
+            return "fresh"
+
+    client = await MarketHub(SlowTokens())._new_client()
+    assert on_loop_thread == [False]
+    assert client.url.endswith("access_token=fresh")
+
+
+async def test_a_token_the_hub_rejects_is_dropped_so_the_next_attempt_logs_in_again(monkeypatch):
+    attempts = []
+
+    class Tokens:
+        def __init__(self):
+            self.token, self.invalidated = "revoked", 0
+
+        def get_token(self):
+            return self.token
+
+        def invalidate(self):
+            self.invalidated += 1
+            self.token = "new-login"
+
+    class StrictClient(FakeSignalRClient):
+        async def run(self):
+            attempts.append(self.url.rsplit("=", 1)[1])
+            if self.url.endswith("revoked"):
+                raise base_module.AuthorizationError()  # what pysignalr raises for a 401 negotiate
+            await self._open_cb()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(base_module, "SignalRClient", StrictClient)
+    monkeypatch.setattr(base_module, "RECONNECT_MIN_DELAY", 0)
+    tokens = Tokens()
+    hub = MarketHub(tokens)
+
+    await hub.start()
+    try:
+        assert attempts == ["revoked", "new-login"] and tokens.invalidated == 1
+    finally:
+        await hub.stop()
+
+
+async def test_reconnect_waits_are_jittered_inside_the_backoff(monkeypatch):
+    waits = []
+    real_sleep = asyncio.sleep
+
+    class DownClient(FakeSignalRClient):
+        async def run(self):
+            raise RuntimeError("network down")
+
+    async def fake_sleep(delay):
+        waits.append(delay)
+        if len(waits) == 7:
+            raise asyncio.CancelledError
+        await real_sleep(0)
+
+    monkeypatch.setattr(base_module, "SignalRClient", DownClient)
+    monkeypatch.setattr(base_module.asyncio, "sleep", fake_sleep)
+    hub = MarketHub(FakeTokens())  # no invalidate(): an ordinary failure must not touch the token
+
+    with pytest.raises(asyncio.CancelledError):
+        await hub._run_forever()
+    backoff = [1, 2, 4, 8, 16, 30, 30]
+    assert all(cap / 2 <= wait <= cap for wait, cap in zip(waits, backoff)), waits
+    assert len(set(waits)) > 1
+
+
+async def test_unsubscribe_during_a_replay_is_not_brought_back(hub):
+    await hub.subscribe_quotes("CON.A")
+    await hub.subscribe_quotes("CON.B")
+    client = fake_client(hub)
+    plain_send = client.send
+
+    async def send(method, args):
+        await plain_send(method, args)
+        if method == "SubscribeContractQuotes" and len(client.sent) == 1:
+            # While the first resubscribe is in flight, the other contract is dropped
+            # (the dashboard changing focus, for example).
+            await hub.unsubscribe_quotes("CON.B" if args == ["CON.A"] else "CON.A")
+
+    client.send = send
+    await hub._on_open()
+
+    subscribed = [args[0] for method, args in client.sent if method == "SubscribeContractQuotes"]
+    assert len(subscribed) == 1
+    assert hub._subscriptions == {("SubscribeContractQuotes", (subscribed[0],))}
+
+
+async def test_a_send_that_fails_as_the_connection_drops_is_left_for_the_reconnect(hub):
+    await hub._on_open()
+    client = fake_client(hub)
+    plain_send = client.send
+
+    async def closed(method, args):
+        raise RuntimeError("Connection is closed")
+
+    client.send = closed
+    await hub.subscribe_quotes("CON.A")  # must not raise: the registry has it
+    assert ("SubscribeContractQuotes", ("CON.A",)) in hub._subscriptions
+
+    client.send = plain_send
+    await hub._on_close()
+    await hub._on_open()  # the reconnect sends it
+    assert ("SubscribeContractQuotes", ["CON.A"]) in client.sent
+
+    client.send = closed
+    await hub.unsubscribe_quotes("CON.A")  # must not raise either
+    assert hub._subscriptions == set()
