@@ -87,6 +87,7 @@ class RiskBook:
         self.costs = 0.0  # fees + commissions
         self._seen_trades: set[int] = set()
         self._breached: set[str] = set()
+        self.changed: set[str] = set()  # contracts whose position was updated (see replace_positions)
 
     def apply_position(self, payload: object) -> str | None:
         """Update from a position snapshot/event. Returns its contract ID."""
@@ -94,6 +95,7 @@ class RiskBook:
         contract_id, size = p.get("contractId"), p.get("size") or 0
         if not contract_id:
             return None
+        self.changed.add(contract_id)
         if size == 0:
             self.positions.pop(contract_id, None)
             return contract_id
@@ -101,14 +103,25 @@ class RiskBook:
         self.positions[contract_id] = OpenPosition(contract_id, signed, float(p.get("averagePrice") or 0.0))
         return contract_id
 
-    def replace_positions(self, payloads: list) -> list[str]:
-        """Start over from a fresh list of open positions. Returns their contract IDs.
+    def replace_positions(self, payloads: list, newer: set[str] = frozenset()) -> list[str]:
+        """Make the open positions match a fresh list from the API. Returns the listed contract IDs.
 
         Use after the user stream reconnects: a position that closed while the connection was
         down sends no event afterwards, so it has to be dropped by comparing with the API.
+        ``newer`` names contracts a live event updated after the list was requested (clear
+        ``changed`` before asking, pass it afterwards): the event is more recent than the
+        list, so those positions are left exactly as the event set them.
         """
-        self.positions.clear()
-        return [cid for cid in (self.apply_position(p) for p in payloads) if cid]
+        listed = []
+        for payload in payloads:
+            contract_id = unwrap(payload).get("contractId")
+            if contract_id and contract_id not in newer:
+                self.apply_position(payload)
+            if contract_id:
+                listed.append(contract_id)
+        for contract_id in [c for c in self.positions if c not in listed and c not in newer]:
+            del self.positions[contract_id]
+        return listed
 
     def apply_trade(self, payload: object) -> None:
         """Add a fill's realized P&L and costs once (fills can arrive by REST and stream)."""
@@ -216,12 +229,14 @@ async def main() -> None:
             user_stream["was_up"] = user_stream["was_up"] or connected
 
         async def reload_account() -> None:
-            positions = await asyncio.to_thread(client.search_open_positions, account.id)
+            book.changed.clear()  # from here on it collects positions the stream updates meanwhile
             trades = await asyncio.to_thread(client.search_trades, account.id, since)
-            for contract_id in book.replace_positions([p.raw for p in positions]):
-                await watch_prices(contract_id)
+            positions = await asyncio.to_thread(client.search_open_positions, account.id)
+            listed = book.replace_positions([p.raw for p in positions], newer=set(book.changed))
             for trade in trades:
                 book.apply_trade(trade.raw)  # fills already counted are skipped by their ID
+            for contract_id in listed:
+                await watch_prices(contract_id)
 
         market.on_quote(lambda contract_id, quote: book.apply_quote(contract_id, quote.last_price))
         user.on_position(on_position)

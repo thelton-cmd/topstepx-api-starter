@@ -28,6 +28,8 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
+from topstepx.models import parse_timestamp
+
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 CSV_COLUMNS = [
     "entry_time_utc", "exit_time_utc", "contract_id", "side", "size", "entry_price", "exit_price",
@@ -45,9 +47,8 @@ def _utc(value) -> datetime | None:
     if isinstance(value, datetime):
         when = value
     else:
-        try:
-            when = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        except ValueError:
+        when = parse_timestamp(value)
+        if when is None:
             return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)

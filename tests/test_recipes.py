@@ -195,3 +195,16 @@ def test_replace_positions_drops_what_closed_while_the_stream_was_down():
     kept = book.replace_positions([{"contractId": ES_SPEC.id, "type": 1, "size": 3, "averagePrice": 5001.0}])
     assert kept == [ES_SPEC.id] and list(book.positions) == [ES_SPEC.id] and book.open_contracts == 3
     assert book.replace_positions([]) == [] and book.positions == {}
+
+
+def test_replace_positions_leaves_what_the_stream_updated_while_the_list_was_on_its_way():
+    book = make_book()
+    book.apply_position({"contractId": ES_SPEC.id, "type": 1, "size": 1, "averagePrice": 5000.0})
+    book.changed.clear()  # the reload starts here...
+    book.apply_position({"contractId": ES_SPEC.id, "type": 1, "size": 0})  # ...and the stream says ES closed
+    book.apply_position({"contractId": "CON.F.US.ENQ.Z26", "type": 1, "size": 2, "averagePrice": 18000.0})  # NQ opened
+    # The list was taken before both events: it still has ES and does not have NQ yet.
+    stale = [{"contractId": ES_SPEC.id, "type": 1, "size": 1, "averagePrice": 5000.0}]
+    listed = book.replace_positions(stale, newer=set(book.changed))
+    assert listed == [ES_SPEC.id]
+    assert list(book.positions) == ["CON.F.US.ENQ.Z26"] and book.open_contracts == 2

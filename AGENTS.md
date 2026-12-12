@@ -150,7 +150,7 @@ models.py, enums.py, exceptions.py are shared leaves
   envelope. `ApiHttp.post()` attaches the token, re-logs-in once on 401, backs off on 429, and
   raises `ApiError` on `success: false`. A rate-limited order (`/Order/place`, `/Order/modify`) is
   never sent again automatically: it raises `RateLimitError` at once, so an order cannot reach the
-  market late. Keep it that way. Each `TopstepXClient` method is a ~5-line wrapper:
+  market late, and closing a position is retried for at most 5 seconds. Keep it that way. Each `TopstepXClient` method is a ~5-line wrapper:
   build the body → `post()` → parse into a dataclass. Add new endpoints the same way.
 - **Auth:** `TokenManager.get_token()` logs in lazily with the API key and refreshes ~30 minutes
   before the ~24h token expires. REST and both hubs share it.

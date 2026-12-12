@@ -694,3 +694,53 @@ def test_reconcile_open_keeps_what_a_live_event_changed_after_the_snapshot_was_r
     # A later reconcile starts from its own mark and trusts its snapshot again.
     state.reconcile_open([], [], state.change_mark())
     assert state.snapshot()["orders"] == []
+
+
+# -- findings from the final review ---------------------------------------------------------------
+
+
+def test_bars_revision_moves_for_api_bars_and_clears_but_not_for_stream_ticks():
+    state = live_state(0, 5)
+    revision, version = state.bars_revision(ES.id), state.bars_version(ES.id)
+    assert revision == 1 and state.bars_revision("CON.X") == 0
+    state.apply_bar_tick(ES.id, 3.0, 1, utc(2026, 10, 26, 14, 6))
+    state.apply_bar_tick(ES.id, 3.0, 1, utc(2026, 10, 26, 14, 11))  # a new candle from the stream
+    assert state.bars_revision(ES.id) == revision and state.bars_version(ES.id) == version + 1
+    state.set_bars(ES.id, [bar(utc(2026, 10, 26, 14, 5))])  # a gap fill rewrites candles: reload everything
+    assert state.bars_revision(ES.id) == revision + 1
+    state.add_history(ES.id, [bar(utc(2026, 10, 26, 13, 55))])
+    assert state.bars_revision(ES.id) == revision + 2
+    state.clear_bars()
+    assert state.bars_revision(ES.id) == revision + 3
+
+
+def test_a_long_quiet_stretch_or_a_long_bar_still_starts_a_new_candle():
+    # A thin contract whose newest 5-minute bar is 11 days old.
+    state = live_state(0, 5)
+    assert state.apply_bar_tick(ES.id, 4.0, 1, utc(2026, 11, 6, 14, 7)) is True
+    assert state.candles(ES.id)[-1] == {"time": ts(2026, 11, 6, 14, 5), "open": 4.0, "high": 4.0, "low": 4.0,
+                                        "close": 4.0, "volume": 1.0}
+
+    # 14-day bars: the next bar starts 14 days after the newest one.
+    wide = make_state()
+    wide.set_bar_seconds(14 * 86_400)
+    wide.set_bars(ES.id, [bar(utc(2026, 10, 1))])
+    assert wide.apply_bar_tick(ES.id, 4.0, 1, utc(2026, 10, 16)) is True
+    assert [c["time"] for c in wide.candles(ES.id)] == [ts(2026, 10, 1), ts(2026, 10, 15)]
+    # 500-day bars: two bars ahead is still a real candle, further than that is a bad timestamp.
+    huge = make_state()
+    huge.set_bar_seconds(500 * 86_400)
+    huge.set_bars(ES.id, [bar(utc(2020, 1, 1))])
+    assert huge.apply_bar_tick(ES.id, 4.0, 1, utc(2022, 1, 1)) is True and len(huge.candles(ES.id)) == 2
+    assert huge.apply_bar_tick(ES.id, 5.0, 1, utc(2030, 1, 1)) is True and len(huge.candles(ES.id)) == 2
+
+
+def test_parse_time_reads_the_gateways_seven_digit_fractions():
+    from dashboard.state import parse_time
+
+    assert parse_time("2026-10-26T14:00:00.1234567+00:00") == utc(2026, 10, 26, 14, 0, 0, 123456)
+    assert parse_time("2026-10-26T14:00:00.5Z") == utc(2026, 10, 26, 14, 0, 0, 500000)
+    assert parse_time("not a time") is None and parse_time(None) is None
+    state = make_state()
+    state.apply_order(open_order(1, "2026-10-25T20:00:00.1234567+00:00"))
+    assert state.oldest_order_time() == utc(2026, 10, 25, 20, 0, 0, 123456)

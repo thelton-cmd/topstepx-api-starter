@@ -65,9 +65,15 @@ class TokenManager:
         with self._lock:
             return self._validate_locked()
 
-    def invalidate(self) -> None:
-        """Drop the cached token so the next get_token() performs a fresh login."""
+    def invalidate(self, rejected: str | None = None) -> None:
+        """Drop the cached token so the next get_token() performs a fresh login.
+
+        Pass the token that was refused: if the cached one is already a different token (REST
+        or the other hub has logged in again since), it is kept.
+        """
         with self._lock:
+            if rejected is not None and rejected != self._token:
+                return
             self._token = None
             self._expires_at = None
 

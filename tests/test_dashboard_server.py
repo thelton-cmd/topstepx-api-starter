@@ -206,6 +206,9 @@ class FakeState:
     def bars_version(self, contract_id):
         return self.bars.get(contract_id, {}).get("version", 0)
 
+    def bars_revision(self, contract_id):
+        return self.bars.get(contract_id, {}).get("version", 0)
+
     def apply_depth(self, contract_id, entries):
         book = self.depths.setdefault(contract_id, {"bids": [], "asks": [], "best_bid": None, "best_ask": None,
                                                     "last_price": None, "last_size": None, "low": None,
@@ -1094,6 +1097,11 @@ class AccountClient(HistoryClient):
         self.lookups: list[str] = []
         self.lookup_failures = 0
         self.orders_since = None
+        self.accounts = [PRACTICE, FUNDED]
+
+    def search_accounts(self, only_active=True):
+        self.lookups.append("accounts")
+        return list(self.accounts)
 
     def _answer(self, name, rows):
         from topstepx import TopstepXError
@@ -1140,6 +1148,9 @@ def test_session_reconciles_the_account_after_a_user_hub_reconnect():
     client.searched = [working(1, status=2), working(4, status=8), working(9, status=3)]
     client.fills = [{"id": 77, "accountId": PRACTICE.id, "contractId": ES.id, "side": 0, "size": 1, "price": 5002.0,
                      "fees": 1.0, "creationTimestamp": "2026-10-26T15:00:00Z"}]
+    # ...and the account was stopped from trading while the stream was down.
+    client.accounts = [Account(id=PRACTICE.id, name=PRACTICE.name, balance=48_500.0, simulated=True, can_trade=False), FUNDED]
+    assert state.order_entry_allowed() is True
 
     async def go():
         session._on_user_connection(True)   # the first connect: the seed is current
@@ -1166,6 +1177,8 @@ def test_session_reconciles_the_account_after_a_user_hub_reconnect():
     assert sorted((o["id"], o["status"]) for o in snap["orders"]) == [(3, "OPEN"), (4, "SUSPENDED")]
     assert [t["id"] for t in snap["trades"]] == [77] and snap["last_error"] is None
     assert client.orders_since == utc(2026, 10, 25, 20)   # far enough back to confirm the oldest order shown
+    assert snap["account"]["balance"] == 48_500.0 and snap["account"]["can_trade"] is False
+    assert snap["order_entry_allowed"] is False and state.order_entry_allowed() is False
     assert snap["connection"]["user"] is True
 
 
@@ -1191,3 +1204,78 @@ def test_session_resync_is_dropped_when_the_account_changes_meanwhile():
 
     assert asyncio.run(go()) is False
     assert [p["contract_id"] for p in state.snapshot()["positions"]] == [ES.id]   # the old snapshot was not applied
+
+
+# -- findings from the final review ---------------------------------------------------------------
+
+
+def test_bars_route_reports_the_revision_so_the_page_reloads_after_a_history_merge(dash):
+    state = dash.session.state
+    state.set_bars(ES.id, [bar(utc(2026, 10, 26, 14, 0)), bar(utc(2026, 10, 26, 14, 5))])
+    first = as_json(dash.get(f"/api/bars?contract={ES.id}")[1])
+    state.set_bars(ES.id, [bar(utc(2026, 10, 26, 14, 0), c=9.0)])   # a gap fill rewrites an earlier candle
+    tail = as_json(dash.get(f"/api/bars?contract={ES.id}&after={first['candles'][-1]['time']}")[1])
+    assert tail["revision"] != first["revision"]            # the tail alone would never show the rewrite
+    assert [c["time"] for c in tail["candles"]] == [first["candles"][-1]["time"]]
+    chart = (ROOT / "dashboard" / "static" / "chart.js").read_text(encoding="utf-8")
+    assert "data.revision === revision" in chart and "revision = data.revision" in chart
+
+
+def test_a_backfill_mark_set_while_a_request_is_in_flight_survives_it():
+    client = HistoryClient()
+    session, state = history_session(client, market=QuietHub())
+    plain = client.get_bars
+
+    async def go():
+        await session.load_due_bars()   # both contracts loaded
+        session._on_market_connection(True)
+        session._on_market_connection(False)
+        session._on_market_connection(True)   # a drop: both are marked for the gap
+
+        def drop_again_mid_request(*args, **kwargs):
+            session._bars_backfill.add(ES.id)   # the hub drops and returns while this answer is on its way
+            return plain(*args, **kwargs)
+
+        client.get_bars = drop_again_mid_request
+        assert await session.load_due_bars() == 2
+        client.get_bars = plain
+        assert ES.id in session._bars_backfill and NQ.id not in session._bars_backfill
+        client.calls.clear()
+        assert await session.load_due_bars() == 1 and [c["contract_id"] for c in client.calls] == [ES.id]
+        assert await session.load_due_bars() == 0
+
+        client.failures = 1   # a gap request that fails is still owed
+        session._bars_backfill.add(NQ.id)
+        assert await session.load_due_bars() == 0 and NQ.id in session._bars_backfill
+
+    asyncio.run(go())
+
+
+def test_account_resync_is_not_held_up_by_a_slow_chart_request():
+    client = AccountClient()
+    session, state = history_session(client, market=QuietHub())
+    state.set_accounts([PRACTICE, FUNDED])
+    state.select_account(PRACTICE.id)
+    session.account_id = PRACTICE.id
+    state.apply_position({"accountId": PRACTICE.id, "contractId": ES.id, "type": 1, "size": 2, "averagePrice": 5000.0})
+
+    async def go():
+        stuck = asyncio.Event()
+
+        async def slow_bars():
+            await stuck.wait()   # a chart request that never comes back
+
+        session.load_due_bars = slow_bars
+        session._on_user_connection(True)
+        session._on_user_connection(True)   # back after a drop; the API now says flat
+        task = asyncio.create_task(session.keep_synced())
+        for _ in range(200):
+            if not state.snapshot()["positions"]:
+                break
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert state.snapshot()["positions"] == []

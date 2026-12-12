@@ -139,7 +139,6 @@ class Generator:
         self.funcs: dict[str, N.FuncDef] = {}
         self.indexed: set[str] = set()
         self.used_ids: set[str] = set()
-        self.strategy_series: dict[tuple, str] = {}
         self.uses_mintick = False
         self.input_count = 0
         self.plot_count = 0
@@ -1115,26 +1114,6 @@ class Generator:
             self.error(f"{f}() cannot be used inside a function", c)
         # Order logic is never converted or drawn: this tool turns indicators into chart plugins.
         self.warn(f"{f}() is not converted (order logic is not converted) and was skipped", c)
-        return
-        got = self.bind(c, B.STRATEGY_ORDER_CALLS[f])  # noqa: unreachable, kept for reference
-        kind = f.split(".", 1)[1]
-        idnode = got.get("id")
-        ident = self.try_const(idnode) if idnode is not None else None
-        if f == "strategy.close_all":
-            ident = "close all"
-        elif not isinstance(ident, str):
-            ident = "strategy order"
-        suffix = {"entry": "", "order": "", "exit": " (exit)", "close": " (close)", "close_all": ""}[kind]
-        key = (kind, ident)
-        var = self.strategy_series.get(key)
-        if var is None:
-            sid = self.unique_id(ident)
-            var = f"p_{sid}"
-            self.strategy_series[key] = var
-            self.plot_decls.append(f"{var} = out.markers({sid!r}, {ascii_repr(ident + suffix)}, "
-                                   f"color={ascii_repr(B.STRATEGY_COLOR)}, shape='circle', position='aboveBar')")
-        when = self.E(got["when"]) if got.get("when") is not None else "True"
-        self.emit(f"{var}.add({when})")
 
     # -- functions -----------------------------------------------------------------------------------------------
 

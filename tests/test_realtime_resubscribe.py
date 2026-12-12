@@ -231,13 +231,13 @@ async def test_a_token_the_hub_rejects_is_dropped_so_the_next_attempt_logs_in_ag
 
     class Tokens:
         def __init__(self):
-            self.token, self.invalidated = "revoked", 0
+            self.token, self.rejected = "revoked", []
 
         def get_token(self):
             return self.token
 
-        def invalidate(self):
-            self.invalidated += 1
+        def invalidate(self, rejected=None):
+            self.rejected.append(rejected)
             self.token = "new-login"
 
     class StrictClient(FakeSignalRClient):
@@ -255,7 +255,8 @@ async def test_a_token_the_hub_rejects_is_dropped_so_the_next_attempt_logs_in_ag
 
     await hub.start()
     try:
-        assert attempts == ["revoked", "new-login"] and tokens.invalidated == 1
+        assert attempts == ["revoked", "new-login"]
+        assert tokens.rejected == ["revoked"]  # it names the token that was refused
     finally:
         await hub.stop()
 
@@ -326,3 +327,38 @@ async def test_a_send_that_fails_as_the_connection_drops_is_left_for_the_reconne
     client.send = closed
     await hub.unsubscribe_quotes("CON.A")  # must not raise either
     assert hub._subscriptions == set()
+
+
+async def test_a_hub_that_keeps_refusing_forces_only_one_login_per_outage(monkeypatch):
+    logins = []
+    waits = []
+    real_sleep = asyncio.sleep
+
+    class Tokens:
+        def get_token(self):
+            return f"token-{len(logins)}"
+
+        def invalidate(self, rejected=None):
+            logins.append(rejected)
+
+    class RefusingClient(FakeSignalRClient):
+        async def run(self):
+            raise base_module.AuthorizationError()
+
+    async def fake_sleep(delay):
+        waits.append(delay)
+        if len(waits) == 5:
+            raise asyncio.CancelledError
+        await real_sleep(0)
+
+    monkeypatch.setattr(base_module, "SignalRClient", RefusingClient)
+    monkeypatch.setattr(base_module.asyncio, "sleep", fake_sleep)
+    hub = MarketHub(Tokens())
+
+    with pytest.raises(asyncio.CancelledError):
+        await hub._run_forever()
+    assert logins == ["token-0"]  # five refusals, one forced login: REST shares this token
+
+    hub._client = hub._build_client("token-1")
+    await hub._on_open()  # connected again: the next outage may force a login once more
+    assert hub._relogin_tried is False

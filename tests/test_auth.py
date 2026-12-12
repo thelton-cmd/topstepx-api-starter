@@ -108,3 +108,22 @@ def test_rate_limited_login_raises_rate_limit_error_without_retrying(settings, m
 def test_retry_after_seconds_accepts_only_positive_finite_numbers(header, expected):
     response = httpx.Response(429, headers={} if header is None else {"Retry-After": header})
     assert retry_after_seconds(response) == expected
+
+
+def test_invalidate_keeps_a_token_that_already_replaced_the_refused_one(settings, mock_client_factory):
+    issued = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        issued.append(make_jwt(expires_in_seconds=24 * 3600 + len(issued)))
+        return httpx.Response(200, json={"success": True, "token": issued[-1]})
+
+    tokens = TokenManager(settings, http_client=mock_client_factory(handler))
+    first = tokens.get_token()
+    tokens.invalidate(first)  # refused: log in again
+    second = tokens.get_token()
+    assert second != first and len(issued) == 2
+
+    tokens.invalidate(first)  # a late refusal of the OLD token must not throw the new one away
+    assert tokens.get_token() == second and len(issued) == 2
+    tokens.invalidate()  # no token named: always drops
+    assert tokens.get_token() == issued[2] and len(issued) == 3

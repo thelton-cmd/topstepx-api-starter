@@ -301,8 +301,12 @@ class Session:
         oldest = self.state.oldest_order_time()   # look back far enough to confirm every order shown
         try:
             positions, orders, trades = await self._fetch_account(account_id, orders_since=oldest, strict=True)
+            # Balance and canTrade also arrive only as hub events, and canTrade gates the order ticket.
+            accounts = await asyncio.to_thread(self.client.search_accounts, True)
             if account_id != self.account_id:
                 return False   # the account was switched meanwhile; the switch loaded the new one
+            if accounts:
+                self.state.set_accounts(accounts)
             self.state.reconcile_open(positions, orders, mark)
             for trade in trades:
                 self.state.apply_trade(trade)
@@ -428,6 +432,10 @@ class Session:
             if since < end and missed <= count:
                 start, limit = since, missed
         self._bars_loading[contract_id] = timeframe
+        # Taken off the list now: a reconnect or focus change that marks it while this request
+        # is in flight needs the bars after this request's end, so that mark must survive.
+        marked = contract_id in self._bars_backfill
+        self._bars_backfill.discard(contract_id)
         try:
             bars = await asyncio.to_thread(
                 self.client.get_bars, contract_id,
@@ -436,7 +444,6 @@ class Session:
             if self.timeframe is not timeframe:
                 return False  # the timeframe changed while this request was in flight; drop the stale bars
             self.state.set_bars(contract_id, bars)
-            self._bars_backfill.discard(contract_id)
             self._bars_retry.pop(contract_id, None)
             self._clear_error_if_settled()
             return True
@@ -444,6 +451,8 @@ class Session:
             failures = self._bars_retry.get(contract_id, (0, 0.0))[0] + 1
             delay = min(RETRY_SECONDS * 2 ** (failures - 1), RETRY_MAX_SECONDS)
             self._bars_retry[contract_id] = (failures, time.monotonic() + delay)
+            if marked:
+                self._bars_backfill.add(contract_id)
             detail = str(exc) if isinstance(exc, TopstepXError) else f"{type(exc).__name__}: {exc}"
             self.state.set_error(f"Chart history failed to load for {contract_id}: {detail} (trying again in {delay:.0f}s)")
             return False
@@ -467,18 +476,21 @@ class Session:
         return loaded
 
     async def keep_synced(self) -> None:
-        """The session's one background loop: do whatever REST work has become due, once a second.
+        """The session's background work: do whatever REST work has become due, checked once a second.
 
         It does not poll. A pass that finds nothing due makes no request: the account is
         reloaded only after a user-hub reconnect (``resync_account``), and chart history only
-        when ``load_due_bars`` says a contract needs it.
+        when ``load_due_bars`` says a contract needs it. The two run side by side, so a slow
+        chart request never holds up the account.
         """
+        await asyncio.gather(self._every_second(self.resync_account), self._every_second(self.load_due_bars))
+
+    async def _every_second(self, step: Callable) -> None:
         while True:
-            for step in (self.resync_account, self.load_due_bars):
-                try:
-                    await step()
-                except Exception as exc:  # noqa: BLE001 - the loop must outlive any one failure
-                    print(f"[dashboard] background sync failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+            try:
+                await step()
+            except Exception as exc:  # noqa: BLE001 - the loop must outlive any one failure
+                print(f"[dashboard] background sync failed: {type(exc).__name__}: {exc}", file=sys.stderr)
             await asyncio.sleep(1.0)
 
     async def reload_bars(self) -> None:

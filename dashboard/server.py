@@ -435,6 +435,7 @@ def make_handler(session) -> type[BaseHTTPRequestHandler]:
             return 200, {
                 "contract": contract_id,
                 "version": session.state.bars_version(contract_id),
+                "revision": session.state.bars_revision(contract_id),
                 "bar_seconds": UNIT_SECONDS[timeframe["unit"]] * timeframe["unit_number"],
                 "timeframe": timeframe,
                 "count": total,

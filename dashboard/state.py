@@ -15,6 +15,7 @@ from collections import deque
 from datetime import datetime, timezone
 
 from topstepx import Account, Bar, Contract, DepthEntry, MarketTrade, OrderSide, OrderStatus, OrderType, PositionType, Quote
+from topstepx.models import parse_timestamp
 
 # DOM type codes from the gateway's market depth stream.
 DOM_UNKNOWN = 0
@@ -38,7 +39,7 @@ BEST_BID_TYPES = {DOM_BEST_BID, DOM_NEW_BEST_BID}
 
 MAX_STORED_CANDLES = 20_000  # per contract; also the gateway's own per-request maximum
 TRADE_FEED_SECONDS = 5.0  # a contract whose trade ticks are this recent builds candles from them, not quotes
-MAX_LIVE_GAP_SECONDS = 10 * 86_400  # a tick stamped further past the newest candle has a bad timestamp
+MAX_LIVE_GAP_SECONDS = 366 * 86_400  # a tick stamped further past the newest candle (and 2 bars) has a bad timestamp
 MAX_DEPTH_LEVELS = 100  # most levels per side a snapshot will ever return
 MAX_STORED_LEVELS = 1000  # per side; beyond this the levels farthest from the best are dropped
 MAX_TRADED_PRICES = 2000  # session volume-at-price entries kept (nearest the last trade)
@@ -64,14 +65,8 @@ def unwrap(payload: object) -> dict:
 
 
 def parse_time(value: object) -> datetime | None:
-    if not value:
-        return None
-    if isinstance(value, datetime):
-        return value
-    try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return None
+    """The gateway's timestamps, read the same way on every supported Python (see parse_timestamp)."""
+    return parse_timestamp(value)
 
 
 def iso(value: datetime | None) -> str | None:
@@ -677,6 +672,9 @@ class DashboardState:
                 synced = fresh[-1]["time"]
             self.bars[contract_id] = {
                 "version": (stored["version"] if stored else 0) + 1,
+                # Counts merges of API bars, which can rewrite candles anywhere. The page reloads
+                # everything when it changes; a candle added by the stream only moves the version.
+                "revision": (stored["revision"] if stored else 0) + 1,
                 "candles": [by_time[t] for t in times],
                 "by_time": by_time,
                 "loaded": loaded or bool(stored and stored["loaded"]),
@@ -689,8 +687,8 @@ class DashboardState:
         keep counting up, and live ticks are ignored again until ``set_bars`` loads history."""
         with self._lock:
             for contract_id, stored in list(self.bars.items()):
-                self.bars[contract_id] = {"version": stored["version"] + 1, "candles": [], "by_time": {},
-                                          "loaded": False, "synced": None}
+                self.bars[contract_id] = {"version": stored["version"] + 1, "revision": stored["revision"] + 1,
+                                          "candles": [], "by_time": {}, "loaded": False, "synced": None}
 
     def bars_loaded(self, contract_id: str) -> bool:
         """True once ``set_bars`` has merged a window for the current bar size."""
@@ -732,7 +730,8 @@ class DashboardState:
             if when is not None:
                 stamp = int(when.timestamp())
                 bucket = stamp - stamp % seconds if newest is None else newest + (stamp - newest) // seconds * seconds
-                if newest is not None and (bucket - newest > MAX_LIVE_GAP_SECONDS or (late_ok and bucket < newest)):
+                too_far = bucket - newest > max(MAX_LIVE_GAP_SECONDS, 2 * seconds) if newest is not None else False
+                if newest is not None and (too_far or (late_ok and bucket < newest)):
                     bucket = newest
             if bucket is None:
                 return False  # no candle to update and no time to start one
@@ -777,6 +776,11 @@ class DashboardState:
     def bars_version(self, contract_id: str) -> int:
         with self._lock:
             return self.bars.get(contract_id, {}).get("version", 0)
+
+    def bars_revision(self, contract_id: str) -> int:
+        """Goes up whenever API bars were merged or the candles were cleared (not for stream ticks)."""
+        with self._lock:
+            return self.bars.get(contract_id, {}).get("revision", 0)
 
     def set_connection(self, hub: str, ok: bool) -> None:
         with self._lock:

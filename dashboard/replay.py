@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from topstepx import BarUnit, TopstepXError
-from topstepx.models import Account, Bar, Contract, Order, Position, Trade
+from topstepx.models import Account, Bar, Contract, Order, Position, Trade, parse_timestamp
 
 FORMAT_VERSION = 1
 # REST answers the page needs to start offline (plus the by-id lookup and the account seed calls).
@@ -62,9 +62,8 @@ def _now() -> datetime:
 def _parse_iso(value: object) -> datetime | None:
     if not isinstance(value, str) or not value:
         return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+    parsed = parse_timestamp(value)
+    if parsed is None:
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
@@ -379,7 +378,7 @@ class _NoTokens:
     def get_token(self) -> str:
         raise TopstepXError("Replay mode has no login.")
 
-    def invalidate(self) -> None:
+    def invalidate(self, rejected: str | None = None) -> None:
         pass
 
     def close(self) -> None:

@@ -174,3 +174,56 @@ def test_429_still_retries_the_way_out(settings, tokens, no_sleep, path):
 
     assert make_api(settings, tokens, handler).post(path, {"accountId": 1})["success"] is True
     assert len(attempts) == 2 and no_sleep == [1.0]
+
+
+@pytest.mark.parametrize("path", ["/Position/closeContract", "/Position/partialCloseContract"])
+def test_429_retries_a_close_only_briefly(settings, tokens, no_sleep, path):
+    attempts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(1)
+        return httpx.Response(429)
+
+    with pytest.raises(RateLimitError, match="retries were exhausted") as caught:
+        make_api(settings, tokens, handler).post(path, {"accountId": 1})
+    assert no_sleep == [1.0, 2.0] and len(attempts) == 3  # the 4s wait would pass the 5s budget
+    assert caught.value.retried is True
+
+
+def test_429_never_holds_a_close_for_a_long_retry_after(settings, tokens, no_sleep):
+    attempts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(1)
+        return httpx.Response(429, headers={"Retry-After": "20"})
+
+    with pytest.raises(RateLimitError, match="was not sent again"):
+        make_api(settings, tokens, handler).post("/Position/closeContract", {"accountId": 1})
+    assert attempts == [1] and no_sleep == []  # it cannot land 20 seconds after the click
+
+    # A cancel names one order, so a late cancel is still the cancel that was asked for.
+    attempts.clear()
+
+    def cancel_handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(1)
+        if len(attempts) == 1:
+            return httpx.Response(429, headers={"Retry-After": "20"})
+        return httpx.Response(200, json={"success": True})
+
+    assert make_api(settings, tokens, cancel_handler).post("/Order/cancel", {"orderId": 1})["success"] is True
+    assert no_sleep == [20.0]
+
+
+def test_401_drops_only_the_token_that_was_refused(settings, tokens):
+    first = tokens.get_token()
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers["Authorization"])
+        return httpx.Response(401) if len(seen) == 1 else httpx.Response(200, json={"success": True})
+
+    dropped = []
+    plain = tokens.invalidate
+    tokens.invalidate = lambda rejected=None: (dropped.append(rejected), plain(rejected))[1]
+    make_api(settings, tokens, handler).post("/Account/search")
+    assert dropped == [first] and seen[0] == f"Bearer {first}" and len(seen) == 2

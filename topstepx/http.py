@@ -9,7 +9,9 @@ whole API:
 - on 429: waits and retries up to 3 times: Retry-After when the server sends it, otherwise
   1s, 2s, 4s, always with a little jitter on top. A Retry-After longer than 30s is reported
   at once instead of blocking, and an order (/Order/place, /Order/modify) is never sent
-  again automatically: it goes out when the trader sent it or not at all.
+  again automatically: it goes out when the trader sent it or not at all. Closing a
+  position is retried for at most 5 seconds in all, so a close cannot land long after
+  the click.
   (limits: History/retrieveBars 50 req/30s, all other endpoints 200 req/60s)
 - on success=false: raises ApiError with the gateway's error code
 """
@@ -33,6 +35,10 @@ RETRY_JITTER = 0.25  # each wait is stretched by up to this fraction, so limited
 # A rate-limited order is never sent again automatically: a retry could put it in the market
 # seconds after the trader sent it.
 NO_RETRY_PATHS = frozenset({"/Order/place", "/Order/modify"})
+# Closing a position is the way out, so it is retried, but only for a few seconds in all: a close
+# that lands long after the click could act on a position opened since.
+BRIEF_RETRY_PATHS = frozenset({"/Position/closeContract", "/Position/partialCloseContract"})
+BRIEF_RETRY_BUDGET = 5.0  # seconds
 
 
 class ApiHttp:
@@ -88,12 +94,14 @@ class ApiHttp:
         retried_auth = False
         rate_limit_tries = 0
 
+        waited = 0.0
         while True:
+            token = self._tokens.get_token()
             try:
                 response = self._client.post(
                     path,
                     json=payload,
-                    headers={"Authorization": f"Bearer {self._tokens.get_token()}"},
+                    headers={"Authorization": f"Bearer {token}"},
                 )
             except httpx.TransportError as exc:
                 raise TopstepXError(
@@ -108,7 +116,7 @@ class ApiHttp:
                         f"Still unauthorized on {path} after re-login. {AuthenticationError.DEFAULT_HINT}"
                     )
                 retried_auth = True
-                self._tokens.invalidate()
+                self._tokens.invalidate(token)
                 continue
 
             if response.status_code == 429:
@@ -120,9 +128,13 @@ class ApiHttp:
                 if asked is not None and asked > MAX_RETRY_WAIT:
                     raise RateLimitError(path, asked, retried=rate_limit_tries > 0)
                 delay = asked if asked is not None else float(2**rate_limit_tries)
-                rate_limit_tries += 1
                 # Never sooner than the server asked: the jitter only adds.
-                time.sleep(delay * random.uniform(1.0, 1.0 + RETRY_JITTER))
+                delay *= random.uniform(1.0, 1.0 + RETRY_JITTER)
+                if path in BRIEF_RETRY_PATHS and waited + delay > BRIEF_RETRY_BUDGET:
+                    raise RateLimitError(path, asked, retried=rate_limit_tries > 0)
+                rate_limit_tries += 1
+                waited += delay
+                time.sleep(delay)
                 continue
 
             if response.status_code != 200:

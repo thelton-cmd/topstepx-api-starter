@@ -144,6 +144,7 @@ class DashboardState:
     def candle_count(self, contract_id) -> int
     def oldest_time(self, contract_id) -> int | None
     def bars_version(self, contract_id) -> int
+    def bars_revision(self, contract_id) -> int                   # rises when API bars are merged or candles cleared (not on stream ticks)
 # MAX_STORED_CANDLES = 20_000 per contract: the newest are kept. An empty API answer keeps what is stored.
 # Live candles: History/retrieveBars is the source for the past only. After set_bars, trade ticks
 # (the focus contract) and last-price changes in quotes (every other contract) keep the newest candle
@@ -262,12 +263,13 @@ class Session:
                                                               # position, new bar size) or marked for a gap fill (market-hub
                                                               # reconnect, becoming the focus); failures wait 5 s doubling to 60 s
     async def resync_account(self) -> bool                    # due only after a user-hub RECONNECT: fetch open positions,
-                                                              # working orders (+ suspended legs) and fills, then
-                                                              # state.reconcile_open; a failure retries (5 s doubling to 60 s)
+                                                              # working orders (+ suspended legs), fills and the accounts
+                                                              # (balance, canTrade), then state.reconcile_open; a failure
+                                                              # retries (5 s doubling to 60 s)
                                                               # and the banner says the page may be out of date
-    async def keep_synced(self) -> None                       # the one background loop: resync_account + load_due_bars once
-                                                              # a second. It never polls: a pass with nothing due makes no
-                                                              # request. Candles and account events come from the hubs.
+    async def keep_synced(self) -> None                       # background work: resync_account and load_due_bars, each checked
+                                                              # once a second, side by side. It never polls: a pass with nothing
+                                                              # due makes no request. Candles and account events come from the hubs.
     async def reload_bars(self) -> None                       # replay rewind (ReplayDriver.on_rewind): clear and load again
 async def run(args) -> None                                   # build Session, start, serve, wait, stop
 ```
@@ -297,7 +299,7 @@ Routes (all JSON unless noted; errors are `{"error": "message"}` with 400/403/40
 | GET | `/` | | index.html with `__TOKEN__` replaced by TOKEN (text/html) |
 | GET | `/static/<name>` | | file from `dashboard/static` (no `..`), correct content type, `Cache-Control: no-store` |
 | GET | `/api/state` | | `state.snapshot()` |
-| GET | `/api/bars` | `contract`, `ema=9,21`, `vwap=1`, `st=10,3`, optional `after` (UTC seconds) | `{"contract","version","bar_seconds","timeframe":{"unit","unit_number","bars"},"count","oldest","after","candles":[...],"volume":[{"time","value","color"}],"indicators":{...}}` 404 if no bars yet. Indicators are computed over every stored candle; with `after`, only candles/points at or after it are returned (the page polls incrementally) |
+| GET | `/api/bars` | `contract`, `ema=9,21`, `vwap=1`, `st=10,3`, optional `after` (UTC seconds) | `{"contract","version","revision","bar_seconds","timeframe":{"unit","unit_number","bars"},"count","oldest","after","candles":[...],"volume":[{"time","value","color"}],"indicators":{...}}` 404 if no bars yet. Indicators are computed over every stored candle; with `after`, only candles/points at or after it are returned (the page polls incrementally) |
 | GET | `/api/depth` | `contract`, `levels` | DepthBook snapshot or 404 |
 | GET | `/api/tape` | `contract`, `after` (seq) | `{"events": [...], "last_seq": int}` |
 | POST | `/api/account` | `{"account_id"}` | snapshot after switching |

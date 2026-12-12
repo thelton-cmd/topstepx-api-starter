@@ -23,7 +23,6 @@ COLORS = {
 DEFAULT_PLOT_COLOR = "#2962ff"
 DEFAULT_HLINE_COLOR = "#787b86"
 ALERT_COLOR = "#f5b041"
-STRATEGY_COLOR = "#787b86"
 
 # Named constants used as plot/shape arguments. Values are what const evaluation returns.
 CONSTANTS: dict[str, object] = {f"color.{k}": v for k, v in COLORS.items()}
@@ -291,18 +290,6 @@ for _k, _v in COLORS.items():   # v3/v4 bare color names
 PLOT_FUNCS = frozenset({"plot", "plotshape", "plotchar", "plotarrow", "hline", "plotcandle", "plotbar"})
 DECLARATIONS = frozenset({"indicator", "study", "strategy", "library"})
 SKIPPED_DRAWING = frozenset({"fill", "bgcolor", "barcolor"})
-STRATEGY_ORDER_CALLS = {
-    "strategy.entry": ["id", "direction", "qty", "limit", "stop", "oca_name", "oca_type", "comment",
-                       "alert_message", "disable_alert", "when"],
-    "strategy.order": ["id", "direction", "qty", "limit", "stop", "oca_name", "oca_type", "comment",
-                       "alert_message", "disable_alert", "when"],
-    "strategy.exit": ["id", "from_entry", "qty", "qty_percent", "profit", "limit", "loss", "stop", "trail_price",
-                      "trail_points", "trail_offset", "oca_name", "comment", "comment_profit", "comment_loss",
-                      "comment_trailing", "alert_message", "alert_profit", "alert_loss", "alert_trailing",
-                      "disable_alert", "when"],
-    "strategy.close": ["id", "comment", "qty", "qty_percent", "alert_message", "immediately", "disable_alert", "when"],
-    "strategy.close_all": ["comment", "alert_message", "immediately", "disable_alert", "when"],
-}
 UNSUPPORTED_NAMESPACES = {
     "array": "arrays", "matrix": "matrices", "map": "maps", "line": "drawing objects (lines)",
     "label": "drawing objects (labels)", "box": "drawing objects (boxes)", "table": "tables",

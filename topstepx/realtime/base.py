@@ -67,6 +67,8 @@ class BaseHub:
         self._url = hub_url
         self._tokens = tokens
         self._client: SignalRClient | None = None  # rebuilt on every connection attempt
+        self._token: str | None = None  # the token the current client was built with
+        self._relogin_tried = False  # one forced re-login per outage, see _run_forever
         self._event_handlers: dict[str, Callable[[list], Any]] = {}
 
         self._subscriptions: set[tuple[str, tuple]] = set()
@@ -152,11 +154,14 @@ class BaseHub:
                 raise
             except AuthorizationError:
                 # The hub refused this token (revoked, or expired early). Drop it so the next
-                # attempt logs in again instead of offering the same token forever.
+                # attempt logs in again instead of offering the same token forever. Once per
+                # outage: the token is shared with REST and the other hub, and a token fresh
+                # from a login that is still refused will not be fixed by logging in again.
                 self._last_error = "the hub rejected the session token (HTTP 401)"
                 invalidate = getattr(self._tokens, "invalidate", None)
-                if callable(invalidate):
-                    invalidate()
+                if callable(invalidate) and not self._relogin_tried:
+                    self._relogin_tried = True
+                    invalidate(self._token)
             except Exception as exc:
                 self._last_error = _redact(str(exc)) or type(exc).__name__
             await self._on_close()  # no-op unless the drop went unreported
@@ -173,7 +178,8 @@ class BaseHub:
     async def _new_client(self) -> SignalRClient:
         # get_token() may log in or validate over HTTP; run it off the event loop so a slow
         # login never freezes the other hub or anything else on the loop.
-        return self._build_client(await asyncio.to_thread(self._tokens.get_token))
+        self._token = await asyncio.to_thread(self._tokens.get_token)
+        return self._build_client(self._token)
 
     def _build_client(self, token: str) -> SignalRClient:
         client = SignalRClient(url=f"{self._url}?{urlencode({'access_token': token})}")
@@ -244,6 +250,7 @@ class BaseHub:
         logger.info("Connected to %s", self._url)
         self._connected.set()
         self._reconnect_delay = RECONNECT_MIN_DELAY  # healthy again — reset backoff
+        self._relogin_tried = False
         self._last_error = None
         # Replay every remembered subscription — this is what makes
         # reconnects seamless.

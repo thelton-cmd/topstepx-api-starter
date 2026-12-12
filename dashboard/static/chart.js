@@ -477,6 +477,7 @@ export function mountChart(rootEl, api) {
 
   let contract = null;       // contract whose bars are on screen
   let version = null;        // bars version from the last /api/bars response
+  let revision = null;       // bars revision from the last full load; it moves when the server merges API bars
   let barSeconds = 60;
   let candles = [];          // what is drawn right now (oldest first); followLiveBar keeps its end current
   let volumeRows = [];
@@ -650,6 +651,7 @@ export function mountChart(rootEl, api) {
     barSeconds = newBarSeconds;
     candles = newCandles;
     serverLastTime = newCandles.length ? newCandles[newCandles.length - 1].time : null;
+    revision = data.revision != null ? data.revision : null;
     needFull = false;
     finishLoad(data, focus);
   }
@@ -1340,7 +1342,10 @@ export function mountChart(rootEl, api) {
       const data = await api.get(`/api/bars?${params.toString()}`);
       let applied = false;
       if (api.focus() === focus && data && data.candles) {
+        // A history merge on the server (gap fill after a reconnect or a focus change, older bars)
+        // can rewrite candles before serverLastTime, which a tail request would never show.
         const sameShape = Number(data.bar_seconds) === barSeconds
+          && (data.revision == null || data.revision === revision)
           && (data.oldest == null || !candles.length || data.oldest <= candles[0].time)
           && Number(data.count) >= candles.filter((c) => c.time <= serverLastTime).length;
         if (full) { applyBars(focus, data); applied = true; }

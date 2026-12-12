@@ -299,7 +299,7 @@ def test_api_http_observer_sees_every_call_without_the_token():
         def get_token(self):
             return "secret-token"
 
-        def invalidate(self):
+        def invalidate(self, rejected=None):
             pass
 
     http = ApiHttp(settings, Tokens(), transport=httpx.MockTransport(handler))
