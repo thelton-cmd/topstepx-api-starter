@@ -273,7 +273,7 @@ class FakeSession:
     def __init__(self, state):
         self.state = state
         self.client = FakeClient()
-        self.args = Namespace(unit="minute", unit_number=5, bars=300, refresh=60.0, refresh_focus=5.0)
+        self.args = Namespace(unit="minute", unit_number=5, bars=300)
         self.timeframe = {"unit": "minute", "unit_number": 5, "bars": 300, "bar_seconds": 300}
         self.loop = None
         self.selected: list[int] = []
@@ -667,6 +667,161 @@ def test_session_load_history_asks_for_the_page_before_and_merges_it():
     assert int(utc(2026, 10, 26, 13, 35).timestamp()) not in [c["time"] for c in state.candles(ES.id)]
 
 
+# -- chart history is loaded once; live candles come from the stream ----------------------------
+
+NQ = Contract(id="CON.F.US.ENQ.Z26", name="NQZ26", description="E-mini Nasdaq 100",
+              tick_size=0.25, tick_value=5.0, active_contract=True)
+
+
+class HistoryClient:
+    """Answers get_bars with the three newest 5-minute bars up to ``end`` and remembers every request."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+        self.failures = 0
+
+    def get_bars(self, contract_id, start, end, unit, unit_number, limit, include_partial_bar):
+        from topstepx import TopstepXError
+
+        self.calls.append({"contract_id": contract_id, "start": start, "end": end, "unit_number": unit_number,
+                           "limit": limit, "include_partial_bar": include_partial_bar})
+        if self.failures:
+            self.failures -= 1
+            raise TopstepXError("gateway busy")
+        span = unit_number * 60
+        newest = datetime.fromtimestamp(int(end.timestamp()) // span * span, tz=timezone.utc)
+        return [bar(datetime.fromtimestamp(newest.timestamp() - span * i, tz=timezone.utc)) for i in range(min(limit, 3))]
+
+
+class QuietHub:
+    """A market hub whose focus subscriptions do nothing."""
+
+    async def _nothing(self, contract_id):
+        return None
+
+    subscribe_depth = unsubscribe_depth = subscribe_trades = unsubscribe_trades = _nothing
+
+
+def history_session(client, market=None):
+    from dashboard import app
+
+    args = Namespace(account_id=None, since=None, unit="minute", unit_number=5, bars=300, watch=["ES", "NQ"],
+                     features="none")
+    state = DashboardState(SINCE)
+    state.add_contract(ES)
+    state.add_contract(NQ)
+    session = app.Session(args, client=client, state=state, market=market or object(), user=object())
+    return session, state
+
+
+def test_session_loads_history_once_per_contract_and_then_never_asks_again():
+    client = HistoryClient()
+    session, state = history_session(client)
+    state.set_focus(NQ.id)
+
+    async def go():
+        first = await session.load_due_bars()
+        return first, [await session.load_due_bars() for _ in range(5)]
+
+    first, later = asyncio.run(go())
+    assert first == 2 and later == [0, 0, 0, 0, 0]
+    assert [c["contract_id"] for c in client.calls] == [NQ.id, ES.id]  # one request each, focus first
+    assert all(c["limit"] == 300 and c["include_partial_bar"] is True for c in client.calls)
+    assert state.bars_loaded(ES.id) and state.bars_loaded(NQ.id) and state.bar_seconds == 300
+
+    # From here the stream keeps the candle current; no request goes out.
+    state.apply_trades(NQ.id, [MarketTrade(price=9.0, volume=2, type=0, timestamp=datetime.now(timezone.utc))])
+    assert state.candles(NQ.id)[-1]["close"] == 9.0
+    assert asyncio.run(session.load_due_bars()) == 0 and len(client.calls) == 2
+
+    # A contract that shows up later (a new watch, a position) gets its one load too.
+    RTY = Contract(id="CON.F.US.RTY.Z26", name="RTYZ26", description="E-mini Russell 2000", tick_size=0.1, tick_value=5.0)
+    state.add_contract(RTY)
+    assert asyncio.run(session.load_due_bars()) == 1 and client.calls[-1]["contract_id"] == RTY.id
+    assert asyncio.run(session.load_due_bars()) == 0 and len(client.calls) == 3
+
+
+def test_session_asks_only_for_the_gap_after_a_reconnect_or_a_focus_change():
+    client = HistoryClient()
+    session, state = history_session(client, market=QuietHub())
+
+    async def go():
+        await session.load_due_bars()  # the one full load per contract
+        client.calls.clear()
+        session._on_market_connection(True)  # the first connect: nothing was missed
+        assert await session.load_due_bars() == 0
+        session._on_market_connection(False)
+        assert state.snapshot()["connection"]["market"] is False
+        session._on_market_connection(True)  # back after a drop
+        assert await session.load_due_bars() == 2
+        reconnect = list(client.calls)
+        assert await session.load_due_bars() == 0
+
+        client.calls.clear()
+        await session.set_focus(ES.id)  # its candles came from quotes until now
+        assert await session.load_due_bars() == 1
+        await session.set_focus(ES.id)  # already the focus: nothing to do
+        assert await session.load_due_bars() == 0
+        return reconnect, list(client.calls)
+
+    reconnect, focus = asyncio.run(go())
+    assert sorted(c["contract_id"] for c in reconnect) == sorted([ES.id, NQ.id])
+    for call in reconnect + focus:
+        assert call["limit"] <= 4 and (call["end"] - call["start"]).total_seconds() <= 15 * 60  # a few bars, not 300
+        assert call["include_partial_bar"] is True
+    assert [c["contract_id"] for c in focus] == [ES.id]
+    assert state.snapshot()["connection"]["market"] is True
+
+
+def test_session_retries_a_failed_history_load_later_instead_of_hammering():
+    import time
+
+    from dashboard import app
+
+    client = HistoryClient()
+    client.failures = 2
+    session, state = history_session(client)
+    state.contracts.pop(NQ.id)
+
+    async def go():
+        assert await session.load_due_bars() == 0
+        failures, retry_at = session._bars_retry[ES.id]
+        message = state.snapshot()["last_error"]
+        assert failures == 1 and 0 < retry_at - time.monotonic() <= app.BARS_RETRY_SECONDS
+        assert "Chart history failed to load" in message and "gateway busy" in message and "5s" in message
+        assert await session.load_due_bars() == 0 and len(client.calls) == 1  # not again until the wait is over
+
+        session._bars_retry[ES.id] = (failures, 0.0)  # the wait is over
+        assert await session.load_due_bars() == 0 and len(client.calls) == 2
+        assert session._bars_retry[ES.id][0] == 2 and "10s" in state.snapshot()["last_error"]  # waits longer each time
+
+        session._bars_retry[ES.id] = (2, 0.0)
+        assert await session.load_due_bars() == 1 and len(client.calls) == 3
+        assert session._bars_retry == {} and state.snapshot()["last_error"] is None
+        assert await session.load_due_bars() == 0 and len(client.calls) == 3
+
+    asyncio.run(go())
+
+
+def test_session_timeframe_change_reloads_history_once_at_the_new_bar_size():
+    client = HistoryClient()
+    session, state = history_session(client)
+    state.set_focus(ES.id)
+
+    async def go():
+        await session.load_due_bars()
+        client.calls.clear()
+        await session.set_timeframe("minute", 15, 200)
+        assert state.bar_seconds == 900 and state.bars_loaded(ES.id) and not state.bars_loaded(NQ.id)
+        assert [(c["contract_id"], c["unit_number"], c["limit"]) for c in client.calls] == [(ES.id, 15, 200)]
+        assert await session.load_due_bars() == 1  # the other contract, on the loader's next pass
+        assert await session.load_due_bars() == 0 and len(client.calls) == 2
+        await session.set_timeframe("minute", 15, 200)  # unchanged: nothing is fetched
+        assert len(client.calls) == 2
+
+    asyncio.run(go())
+
+
 def test_parse_timeframe_validates_like_the_cli():
     from dashboard import app
 
@@ -848,7 +1003,7 @@ def test_app_resolves_contracts_without_prompting_and_picks_the_initial_account(
         app.resolve_contract(Client([ES]), "   ")
 
     args = Namespace(account_id=None, since=None, unit="minute", unit_number=5, bars=300, watch=["ES"])
-    session = app.Session(args, client=object(), state=object(), market=object(), user=object())
+    session = app.Session(args, client=object(), state=DashboardState(SINCE), market=object(), user=object())
     assert session._initial_account([FUNDED, PRACTICE]).id == PRACTICE.id
     assert session._initial_account([FUNDED]).id == FUNDED.id
     session.args.account_id = FUNDED.id
@@ -865,13 +1020,14 @@ def test_cli_arguments_validate_like_the_v1_tool():
     from dashboard import cli
 
     args = cli.parse_args(["--watch", "ES", "NQ", "--port", "0", "--no-open", "--seconds", "5"])
-    assert args.watch == ["ES", "NQ"] and args.refresh == 60.0 and args.refresh_focus == 5.0 and args.unit == "minute"
+    assert args.watch == ["ES", "NQ"] and args.unit == "minute"
+    assert not hasattr(args, "refresh") and not hasattr(args, "refresh_focus")   # nothing polls history any more
     defaults = cli.parse_args(["--port", "0", "--no-open"])
     assert defaults.watch == ["ES", "NQ", "GC", "CL", "MES", "MNQ", "MGC", "MCL"] == list(cli.DEFAULT_WATCH)
     assert defaults.bars == 1500 and defaults.unit_number == 5
     defaults.watch.append("RTY")  # the default list is a fresh copy each parse
     assert cli.parse_args(["--port", "0"]).watch == list(cli.DEFAULT_WATCH)
-    for bad in (["--refresh", "5"], ["--refresh-focus", "1"], ["--bars", "0"], ["--unit-number", "0"],
+    for bad in (["--refresh", "60"], ["--refresh-focus", "5"], ["--bars", "0"], ["--unit-number", "0"],
                 ["--port", "70000"], ["--since", "yesterday"], ["--seconds", "0"]):
         with pytest.raises(SystemExit):
             cli.parse_args(bad)

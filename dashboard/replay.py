@@ -588,6 +588,9 @@ class ReplayDriver:
         self.hubs: dict[str, Any] = {}
         self.subscriptions: dict[tuple[str, str, tuple], None] = {}
         self.state = None
+        # Awaited after a rewind has cleared the state. The Session sets it to reload chart history,
+        # because the candles are built from the replayed stream and must start over with it.
+        self.on_rewind: Callable[[], Any] | None = None
         self.dispatch_errors = 0
         self._lock: asyncio.Lock | None = None
         self._task: asyncio.Task | None = None
@@ -718,6 +721,8 @@ class ReplayDriver:
         self.index = 0
         self.position = 0.0
         self._reset_state()
+        if self.on_rewind is not None:
+            await self.on_rewind()
 
     async def _restart(self) -> None:
         await self._rewind()

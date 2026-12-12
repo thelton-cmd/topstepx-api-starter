@@ -1,9 +1,14 @@
-"""Session: the client, both hubs, the state, account/focus switching and the bar refresh loop.
+"""Session: the client, both hubs, the state, account/focus switching and the bar history loader.
 
 Threading model (see ARCHITECTURE.md): the asyncio event loop on the main thread owns the
-hubs and the refresh loop and is the only thing that calls ``await hub.*``. HTTP handler
+hubs and the bar loader and is the only thing that calls ``await hub.*``. HTTP handler
 threads reach it through ``Session.call_async``. Blocking REST calls made from the loop go
 through ``asyncio.to_thread`` so the hubs keep streaming while they run.
+
+Chart bars: History/retrieveBars is asked once per contract for its window of history. After
+that the market hub's trade ticks and quotes build the candles (``DashboardState.apply_bar_tick``).
+The API is asked again only for older bars when the chart is scrolled back, for the few bars
+missed across a market-hub reconnect, and when a contract becomes the focus. Nothing polls it.
 """
 
 from __future__ import annotations
@@ -34,6 +39,8 @@ from .state import DashboardState  # noqa: E402
 UNITS = {name: (BarUnit[name.upper()], seconds) for name, seconds in UNIT_SECONDS.items()}
 MAX_BARS = 5000          # per contract; the gateway allows up to 20,000 per request
 MAX_UNIT_NUMBER = 1000
+BARS_RETRY_SECONDS = 5.0       # wait after a failed history request, doubling each time it fails again
+BARS_RETRY_MAX_SECONDS = 60.0
 
 
 def parse_timeframe(unit: object, unit_number: object, bars: object) -> dict:
@@ -126,7 +133,13 @@ class Session:
         self.account_id: int | None = None
         self.watch_ids: list[str] = []
         self.timeframe = parse_timeframe(args.unit, args.unit_number, args.bars)
-        self._last_fetch: dict[str, float] = {}   # contract id -> monotonic time of its last bar fetch
+        self.state.set_bar_seconds(self.timeframe["bar_seconds"])
+        self._bars_loading: dict[str, dict] = {}   # contract id -> the timeframe its history request is for
+        self._bars_backfill: set[str] = set()      # loaded contracts that need the bars since their newest API bar
+        self._bars_retry: dict[str, tuple[int, float]] = {}   # contract id -> (failures, monotonic time to try again)
+        self._market_was_up = False
+        if self.replay is not None:
+            self.replay.on_rewind = self.reload_bars   # the stream starts over, so the candles must too
         self._quotes_subscribed: set[str] = set()
         self._started = False
         # Feature modules (dashboard/features/*.py): routes are collected now, start() runs after the hubs.
@@ -159,7 +172,7 @@ class Session:
         self.market.on_quote(self.state.apply_quote)
         self.market.on_trade(self.state.apply_trades)
         self.market.on_depth(self.state.apply_depth)
-        self.market.on_connection_change(lambda ok: self.state.set_connection("market", ok))
+        self.market.on_connection_change(self._on_market_connection)
         self.user.on_connection_change(lambda ok: self.state.set_connection("user", ok))
         self.user.on_account(self.state.apply_account_event)
         self.user.on_position(self._on_position)
@@ -302,6 +315,8 @@ class Session:
         await self.market.subscribe_depth(contract_id)
         await self.market.subscribe_trades(contract_id)
         self.state.set_focus(contract_id)
+        # Until now this contract's candles came from quotes (prices sampled, no volume).
+        self._bars_backfill.add(contract_id)
 
     async def add_watch(self, text: str) -> str:
         """Resolve a symbol or ID, add it to the watch list and stream its quotes. Returns the ID."""
@@ -323,56 +338,103 @@ class Session:
 
     # -- chart bars -----------------------------------------------------------------------------
 
-    async def refresh_bars(self, contract_id: str) -> None:
+    def _on_market_connection(self, ok: bool) -> None:
+        self.state.set_connection("market", ok)
+        if ok and self._market_was_up:
+            # Back after a drop: ticks were missed, so each contract needs the bars since its newest API bar.
+            self._bars_backfill.update(self.state.contract_ids())
+        self._market_was_up = self._market_was_up or ok
+
+    async def load_bars(self, contract_id: str) -> bool:
+        """One History/retrieveBars request for this contract. True when its bars were stored.
+
+        The first request for a contract (or a bar size) asks for the whole window. A later one
+        asks only for the bars since the newest one the API already sent, to replace what the
+        stream built in between and to fill anything missed.
+        """
         timeframe = self.timeframe
+        if self._bars_loading.get(contract_id) is timeframe:
+            return False  # already being fetched
         unit, unit_seconds = UNITS[timeframe["unit"]]
         number, count = timeframe["unit_number"], timeframe["bars"]
         end = datetime.now(timezone.utc)
+        start, limit = lookback_start(end, unit_seconds, number, count), count
+        synced = self.state.synced_time(contract_id) if self.state.bars_loaded(contract_id) else None
+        if synced is not None:
+            since = datetime.fromtimestamp(synced, tz=timezone.utc) - timedelta(seconds=timeframe["bar_seconds"])
+            missed = int((end - since).total_seconds() // timeframe["bar_seconds"]) + 2
+            if since < end and missed <= count:
+                start, limit = since, missed
+        self._bars_loading[contract_id] = timeframe
         try:
             bars = await asyncio.to_thread(
                 self.client.get_bars, contract_id,
-                start=lookback_start(end, unit_seconds, number, count), end=end,
-                unit=unit, unit_number=number, limit=count, include_partial_bar=True,
+                start=start, end=end, unit=unit, unit_number=number, limit=limit, include_partial_bar=True,
             )
             if self.timeframe is not timeframe:
-                return  # the timeframe changed while this request was in flight; drop the stale bars
+                return False  # the timeframe changed while this request was in flight; drop the stale bars
             self.state.set_bars(contract_id, bars)
-            self.state.set_error(None)
-        except TopstepXError as exc:
-            self.state.set_error(f"Chart refresh failed for {contract_id}: {exc}")
-        except Exception as exc:  # never let one bad refresh stop the loop
-            self.state.set_error(f"Chart refresh failed for {contract_id}: {type(exc).__name__}: {exc}")
+            self._bars_backfill.discard(contract_id)
+            self._bars_retry.pop(contract_id, None)
+            if not self._bars_retry:
+                self.state.set_error(None)
+            return True
+        except Exception as exc:  # one failed request never stops the loader; it is tried again later
+            failures = self._bars_retry.get(contract_id, (0, 0.0))[0] + 1
+            delay = min(BARS_RETRY_SECONDS * 2 ** (failures - 1), BARS_RETRY_MAX_SECONDS)
+            self._bars_retry[contract_id] = (failures, time.monotonic() + delay)
+            detail = str(exc) if isinstance(exc, TopstepXError) else f"{type(exc).__name__}: {exc}"
+            self.state.set_error(f"Chart history failed to load for {contract_id}: {detail} (trying again in {delay:.0f}s)")
+            return False
+        finally:
+            if self._bars_loading.get(contract_id) is timeframe:
+                del self._bars_loading[contract_id]
 
-    async def refresh_bars_forever(self) -> None:
-        """Focus contract every ``--refresh-focus`` seconds, every other contract every ``--refresh`` seconds.
+    async def load_due_bars(self) -> int:
+        """Load history for every contract that still needs it, focus first. Returns how many loaded.
 
-        History/retrieveBars allows 50 requests per 30 s; with the defaults (5 s focus, 60 s
-        others) a handful of watched contracts stays far below that.
+        A contract needs it when it has no history yet for this bar size (startup, a new watch,
+        a position in a new contract, a new bar size) or when it was marked for the bars since
+        its newest API bar (market-hub reconnect, becoming the focus).
         """
-        last_fetch = self._last_fetch
+        focus = self.state.focus()
+        loaded = 0
+        for contract_id in sorted(self.state.contract_ids(), key=lambda cid: cid != focus):
+            due = not self.state.bars_loaded(contract_id) or contract_id in self._bars_backfill
+            if due and time.monotonic() >= self._bars_retry.get(contract_id, (0, 0.0))[1]:
+                loaded += await self.load_bars(contract_id)
+        return loaded
+
+    async def keep_bars_loaded(self) -> None:
+        """Load each contract's history once, then leave the candles to the market hub.
+
+        This loop does not poll: a pass that finds nothing due makes no request. See
+        ``load_due_bars`` for what makes a contract due.
+        """
         while True:
-            focus = self.state.focus()
-            now = time.monotonic()
-            for contract_id in self.state.contract_ids():
-                interval = self.args.refresh_focus if contract_id == focus else self.args.refresh
-                if now - last_fetch.get(contract_id, float("-inf")) < interval:
-                    continue
-                last_fetch[contract_id] = now
-                await self.refresh_bars(contract_id)
+            await self.load_due_bars()
             await asyncio.sleep(1.0)
+
+    async def reload_bars(self) -> None:
+        """Drop every stored candle and load history again (a replay starting over)."""
+        self.state.clear_bars()
+        self._bars_backfill.clear()
+        self._bars_retry.clear()
+        await self.load_due_bars()
 
     async def set_timeframe(self, unit: object, unit_number: object, bars: object) -> dict:
         """Change the chart bars for every watched contract. The focus contract reloads right away;
-        the others reload on the next pass of ``refresh_bars_forever``."""
+        the others reload on the next pass of ``keep_bars_loaded``."""
         timeframe = parse_timeframe(unit, unit_number, bars)
         if timeframe != self.timeframe:
             self.timeframe = timeframe
+            self.state.set_bar_seconds(timeframe["bar_seconds"])
             self.state.clear_bars()   # stored candles are the old bar size
-            self._last_fetch.clear()
+            self._bars_backfill.clear()
+            self._bars_retry.clear()
             focus = self.state.focus()
             if focus:
-                self._last_fetch[focus] = time.monotonic()
-                await self.refresh_bars(focus)
+                await self.load_bars(focus)
         return dict(self.timeframe)
 
     async def load_history(self, contract_id: str, before: object) -> dict:
@@ -423,16 +485,16 @@ async def run(args, announce: Callable[[Session, str], None] | None = None) -> N
         if not args.no_open:
             webbrowser.open(url)
 
-        refresh = asyncio.create_task(session.refresh_bars_forever(), name="dashboard-bars")
+        loader = asyncio.create_task(session.keep_bars_loaded(), name="dashboard-bars")
         try:
             if args.seconds:
                 await asyncio.sleep(args.seconds)
             else:
                 await asyncio.Event().wait()
         finally:
-            refresh.cancel()
+            loader.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await refresh
+                await loader
     finally:
         if server is not None:
             await asyncio.to_thread(server.shutdown)  # keep the loop free for handlers still in call_async

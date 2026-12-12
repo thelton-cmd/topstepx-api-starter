@@ -1,5 +1,10 @@
 # TopstepX API Starter Kit (Python)
 
+> **Unofficial project.** This kit is not a Topstep product. It is not supported, endorsed, or
+> maintained by Topstep, and Topstep support cannot help with it. The names Topstep and TopstepX
+> appear here only to say which API this code talks to. Questions and bugs go to this
+> repository's Issues page.
+
 Get live futures prices from your TopstepX account onto your screen in about 10 minutes once you
 have your API key. Then build your own charts, trade journal, or risk alerts on top. The hard
 parts (logging in, fetching data, keeping a live price stream connected) are already done for you.
@@ -112,7 +117,7 @@ What each step does:
   stored in a folder called `.venv`). The fourth line installs the kit into it. This prints a lot
   of text and ends with a line starting `Successfully installed`.
 - `notepad .env` (or `open -e .env` on a Mac) opens a small text file. Replace
-  `your_topstepx_username` with your TopstepX login username and `your_api_key_here` with your
+  `your_topstepx_username` with your TopstepX login username (not your email address) and `your_api_key_here` with your
   key. No quotes, no spaces around the `=`. Save and close the file.
 - The setup checker prints one line per check. Success looks like this:
 
@@ -164,11 +169,13 @@ Starting points for your own tools. All three are **read-only**: they never send
 ```bash
 python examples/08_chart_bars.py NQ --unit minute --unit-number 15 --bars 500
 python examples/09_trade_journal.py --days 30
-python examples/10_risk_monitor.py --max-loss 500 --max-contracts 3
+python examples/10_risk_monitor.py --max-loss YOUR_AMOUNT --max-contracts YOUR_COUNT
 ```
 
-The numbers above only show how the commands are written. There are no suggested limits: you
-choose every value. Charts land in `charts/` and journals in `journal/`. Both folders hold your
+Run these with the kit's own Python: replace `python` with `.\.venv\Scripts\python.exe` on
+Windows or `.venv/bin/python` on a Mac. The chart numbers only show how the command is written,
+and the words in capitals are placeholders. There are no suggested limits: you choose every
+value. Charts land in `charts/` and journals in `journal/`. Both folders hold your
 personal data, so the kit is set up to never upload them if you share your code.
 
 ### Local dashboard (`python -m dashboard`)
@@ -180,7 +187,8 @@ you). It shows, for the account you pick from a dropdown:
   bar-size control (any number of seconds, minutes, hours or days, plus 1m/5m/15m/1h/1D buttons),
   a history count up to 5000 bars per load (scroll left and older bars load on demand, up to
   20,000), and an Indicators menu with EMA, VWAP and Supertrend overlays you can turn on and configure
-  (none is drawn until you do)
+  (none is drawn until you do). History is requested once per contract; after that the candles are
+  built from the live stream, so the chart never polls the API
 - a live tick stream (tape) and a DOM you can trade from: click a bid size to buy or an ask size
   to sell at that price, see your working orders and position on the ladder (click an order to
   cancel), plus session volume at each price
@@ -196,8 +204,9 @@ python -m dashboard --account-id 123 --watch ES NQ CL
 python -m dashboard --unit minute --unit-number 15 --bars 2000 --port 8080   # starting chart timeframe
 ```
 
-Press Ctrl+C in the terminal to stop it. Funded/live accounts are read-only in the dashboard. The
-page is only reachable from this computer, and every action needs a token the page carries. The
+As above, use the kit's own Python in place of `python`. Press Ctrl+C in the terminal to stop it.
+Funded/live accounts are read-only in the dashboard. The page is only reachable from this
+computer, and anything that sends, cancels or saves needs a token the page carries. The
 indicators draw with the parameters you choose; nothing here is a signal or a recommendation. The
 module contract lives in `dashboard/ARCHITECTURE.md`; offline tests in `tests/test_dashboard_*.py`.
 
@@ -211,7 +220,7 @@ in [`docs/features/`](docs/features/README.md).
 |---|---|
 | **API calls** (`apilog`) | The exact REST request and response, or hub message, behind what the dashboard just did, with secrets redacted and copy-as-curl / copy-as-Python snippets. Every click is a lesson in the API. |
 | **Brackets, Flatten, Cancel all, hotkeys** (`trading_tools`) | Attach a stop and target in ticks you set; Flatten all and Cancel all buttons with an itemised review; optional keyboard shortcuts, off by default. Practice Account only, like everything that sends. |
-| **Indicator plugins + volume profile** (`indicators`) | Drop a Python file in `dashboard/indicators_ext/` and it appears in the Indicators menu with its parameters; ships SMA, Bollinger, RSI, ATR, Donchian; session and visible-range volume profiles on the chart. |
+| **Indicator plugins + volume profile** (`indicators`) | Drop a Python file in `dashboard/indicators_ext/` and it appears in the Indicators menu with its parameters; ships SMA, Bollinger, RSI, ATR, Donchian; session and visible-range volume profiles on the chart. A plugin is a program that runs with your API key, so only add files you wrote or have read. |
 | **Pine Script to Python** (`pine`) | Paste a Pine Script v5 indicator, get a Python plugin for the chart. Also `python -m tools.pine2py script.pine -o dashboard/indicators_ext/name.py`. Indicators only; order logic is not converted. |
 | **Record and replay** (`replay`) | `--record file.ndjson.gz` saves the live stream; `--replay file --speed 10` plays it back into the whole dashboard with transport controls. Order entry is disabled while replaying. |
 | **Alerts and guardrails** (`alerts`) | Price alerts you set (Alt+click the chart), fill notifications, sound and desktop notifications, and your own daily loss and contract limits that pause new orders on this dashboard (cancel, close and flatten stay available). |
@@ -267,7 +276,7 @@ Reconnects, token refresh, and resubscription all happen automatically, so your 
 | What you see | Likely cause / fix |
 |---|---|
 | Login rejected (`AuthenticationError` / 401) | Wrong or revoked API key, or `.env` not found or misnamed. Run `examples/00_check_setup.py`. Regenerate the key in TopstepX → Settings → API Access. |
-| Too many requests (`RateLimitError` / 429) | History/retrieveBars allows 50 requests per 30s (all other endpoints: 200 per 60s). The kit waits and retries automatically. If you still hit this, ask less often. |
+| Too many requests (`RateLimitError` / 429) | History/retrieveBars allows 50 requests per 30s (all other endpoints: 200 per 60s). The kit waits and retries automatically. If you still hit this, stop asking for history in a loop: fetch it once, then keep it current from the live stream (`MarketHub`, examples 04 and 05), the way the dashboard does. |
 | Stream connects but prints nothing | The market is probably closed, or the contract ID is wrong (check it with `examples/02_search_contracts.py`). |
 | "Contract ... is not active" | Futures expire. Run `examples/02_search_contracts.py ES` and use the contract marked active. |
 | "matched several active contracts" | Pass an exact contract ID (for example `CON.F.US.EP.Z26`) so the script doesn't have to ask. |
@@ -278,7 +287,8 @@ Reconnects, token refresh, and resubscription all happen automatically, so your 
 ## Running the tests
 
 ```bash
-pytest
+.\.venv\Scripts\python.exe -m pytest -q     # Windows
+.venv/bin/python -m pytest -q               # macOS / Linux
 ```
 
 The suite runs entirely offline (mocked transports), so no credentials are needed. The install

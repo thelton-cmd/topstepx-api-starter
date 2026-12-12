@@ -135,7 +135,7 @@ export async function mount(api, info) {
           </table>
         </div>
         <div class="empty apilog-empty">No REST calls recorded yet. They appear here as the dashboard makes them
-          (the chart refreshes its bars every few seconds).</div>
+          (the chart asks for history once per contract; its live candles come from the hub).</div>
       </div>
       <div class="apilog-pane" data-pane="hub" hidden>
         <div class="apilog-hub-note muted">Market events (quotes, trades, depth) arrive many times a second, so they are

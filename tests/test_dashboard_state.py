@@ -180,7 +180,7 @@ def test_snapshot_is_json_serializable_and_has_the_contract_shape():
     json.dumps(snap)
     assert set(snap) == {
         "generated_at", "since", "last_error", "connection", "accounts", "account", "order_entry_allowed",
-        "focus", "contracts", "quotes", "positions", "orders", "trades", "totals", "bars_versions",
+        "focus", "contracts", "quotes", "positions", "orders", "trades", "totals", "bars_versions", "focus_bar",
     }
     assert snap["connection"] == {"market": True, "user": False}
     assert snap["focus"] == ES.id and snap["last_error"] == "x"
@@ -519,3 +519,127 @@ def test_state_tape_interleaves_trades_and_quotes_in_arrival_order():
     events, _ = state.tape_since(ES.id, 0)
     assert [e["kind"] for e in events] == ["quote", "trade", "quote"]
     assert [e["seq"] for e in events] == [1, 2, 3]
+
+
+# -- candles built from the stream (history is loaded once, then never polled) -------------
+
+
+def ts(*args) -> int:
+    return int(utc(*args).timestamp())
+
+
+def live_state(*minutes: int) -> DashboardState:
+    """5-minute history for ES at 14:00 plus the given minutes, loaded and ready for live ticks."""
+    state = make_state()
+    state.set_bar_seconds(300)
+    state.set_bars(ES.id, [bar(utc(2026, 10, 26, 14, minute)) for minute in minutes])
+    return state
+
+
+def test_trade_ticks_update_the_forming_candle_then_start_the_next_one():
+    state = live_state(0, 5)
+    version = state.bars_version(ES.id)
+    state.apply_trades(ES.id, [trade(2.5, 3, when=utc(2026, 10, 26, 14, 6)), trade(0.25, 2, when=utc(2026, 10, 26, 14, 9, 59))])
+    forming = state.candles(ES.id)[-1]
+    assert forming == {"time": ts(2026, 10, 26, 14, 5), "open": 1.0, "high": 2.5, "low": 0.25, "close": 0.25, "volume": 15.0}
+    assert state.bars_version(ES.id) == version  # same candle: the page follows it through the snapshot
+    assert state.snapshot()["focus_bar"] is None  # no contract in focus yet
+    state.set_focus(ES.id)
+    assert state.snapshot()["focus_bar"] == {"contract_id": ES.id, "bar_seconds": 300, **forming}
+    json.dumps(state.snapshot())
+
+    state.apply_trades(ES.id, [trade(0.75, 4, when=utc(2026, 10, 26, 14, 10))])
+    candles = state.candles(ES.id)
+    assert candles[-1] == {"time": ts(2026, 10, 26, 14, 10), "open": 0.75, "high": 0.75, "low": 0.75, "close": 0.75, "volume": 4.0}
+    assert len(candles) == 3 and candles[-2]["close"] == 0.25
+    assert state.bars_version(ES.id) == version + 1  # a new candle: the page reloads its tail
+    assert state.synced_time(ES.id) == ts(2026, 10, 26, 14, 5)  # the API itself has only sent up to 14:05
+
+
+def test_ticks_need_history_first_and_never_change_a_closed_candle():
+    state = make_state()
+    state.set_bar_seconds(300)
+    assert state.apply_bar_tick(ES.id, 5.0, 1, utc(2026, 10, 26, 14, 1)) is False  # no history yet
+    assert state.candles(ES.id) is None and not state.bars_loaded(ES.id)
+    state.set_bars(ES.id, [bar(utc(2026, 10, 26, 14, 0)), bar(utc(2026, 10, 26, 14, 5))])
+    assert state.bars_loaded(ES.id)
+    before = state.candles(ES.id)
+    assert state.apply_bar_tick(ES.id, 9.0, 7, utc(2026, 10, 26, 14, 4, 59)) is False  # late: that bar is closed
+    assert state.apply_bar_tick(ES.id, None, 7, utc(2026, 10, 26, 14, 6)) is False  # no price
+    assert state.apply_bar_tick(ES.id, True, 7, utc(2026, 10, 26, 14, 6)) is False
+    assert state.candles(ES.id) == before
+    assert state.apply_bar_tick(ES.id, 3.0) is True  # no time: it counts toward the forming candle
+    assert state.candles(ES.id)[-1]["high"] == 3.0 and len(state.candles(ES.id)) == 2
+    # A wildly wrong timestamp never opens a candle in the far future.
+    assert state.apply_bar_tick(ES.id, 1.25, 1, utc(2099, 1, 1)) is True
+    assert len(state.candles(ES.id)) == 2 and state.candles(ES.id)[-1]["close"] == 1.25
+    state.clear_bars()
+    assert not state.bars_loaded(ES.id) and state.synced_time(ES.id) is None
+    assert state.apply_bar_tick(ES.id, 5.0, 1, utc(2026, 10, 26, 14, 11)) is False  # cleared: wait for history again
+    assert state.candles(ES.id) == []
+
+
+def test_new_candles_continue_the_grid_of_the_bars_the_api_sent():
+    # Daily bars that begin at 22:00 UTC (a session open), not at midnight.
+    state = make_state()
+    state.set_bar_seconds(86_400)
+    state.set_bars(ES.id, [bar(utc(2026, 10, 21, 22)), bar(utc(2026, 10, 22, 22))])
+    state.apply_bar_tick(ES.id, 1.5, 1, utc(2026, 10, 25, 22, 0, 5))  # after the weekend
+    state.apply_bar_tick(ES.id, 1.75, 1, utc(2026, 10, 26, 1))  # past midnight UTC: still the same session's bar
+    assert [c["time"] for c in state.candles(ES.id)] == [ts(2026, 10, 21, 22), ts(2026, 10, 22, 22), ts(2026, 10, 25, 22)]
+    assert state.candles(ES.id)[-1]["volume"] == 2.0
+
+    # A contract whose history came back empty starts on whole multiples of the bar size.
+    empty = make_state()
+    empty.set_bar_seconds(60)
+    empty.set_bars(ES.id, [])
+    assert empty.bars_loaded(ES.id) and empty.candles(ES.id) == []
+    assert empty.apply_bar_tick(ES.id, 2.0) is False  # no candle to update and no time to start one
+    assert empty.apply_bar_tick(ES.id, 2.0, 1, utc(2026, 10, 26, 14, 0, 30)) is True
+    assert empty.candles(ES.id)[0]["time"] == ts(2026, 10, 26, 14, 0)
+
+
+def test_quotes_move_the_candle_only_while_no_trade_ticks_are_flowing():
+    state = live_state(0, 5)
+    state.apply_quote(ES.id, Quote(last_price=1.5, last_updated=utc(2026, 10, 26, 14, 6, 0)))  # first quote: a starting point
+    state.apply_quote(ES.id, Quote(best_bid=1.25, last_updated=utc(2026, 10, 26, 14, 6, 1)))  # no last price in this update
+    state.apply_quote(ES.id, Quote(last_price=1.5, last_updated=utc(2026, 10, 26, 14, 11)))  # unchanged: not a trade
+    assert state.candles(ES.id) == live_state(0, 5).candles(ES.id)
+
+    state.apply_quote(ES.id, Quote(last_price=2.25, last_updated=utc(2026, 10, 26, 14, 6, 3)))  # the last price moved
+    forming = state.candles(ES.id)[-1]
+    assert (forming["high"], forming["close"], forming["volume"]) == (2.25, 2.25, 10)  # a quote carries no trade size
+    state.apply_quote(ES.id, Quote(last_price=2.5, last_updated=utc(2026, 10, 26, 14, 10, 1)))
+    assert state.candles(ES.id)[-1] == {"time": ts(2026, 10, 26, 14, 10), "open": 2.5, "high": 2.5, "low": 2.5, "close": 2.5, "volume": 0.0}
+
+    # Once trade ticks arrive for the contract they are the source: a quote for the same moment is skipped.
+    state.apply_trades(ES.id, [trade(2.75, 2, when=utc(2026, 10, 26, 14, 10, 2))])
+    state.apply_quote(ES.id, Quote(last_price=9.0, last_updated=utc(2026, 10, 26, 14, 10, 3)))
+    forming = state.candles(ES.id)[-1]
+    assert (forming["high"], forming["close"], forming["volume"]) == (2.75, 2.75, 2.0)
+    # Quotes take over again when the trade ticks stop (the contract is no longer the focus).
+    state.apply_quote(ES.id, Quote(last_price=3.0, last_updated=utc(2026, 10, 26, 14, 10, 30)))
+    assert state.candles(ES.id)[-1]["high"] == 3.0
+    # A quote stamped before the forming candle still carries the current price, and opens nothing.
+    state.apply_quote(ES.id, Quote(last_price=3.25, last_updated=utc(2026, 10, 26, 13, 0)))
+    assert state.candles(ES.id)[-1]["close"] == 3.25 and len(state.candles(ES.id)) == 3
+
+
+def test_api_bars_replace_what_the_stream_built_in_the_span_they_cover():
+    state = live_state(0, 5)
+    state.apply_bar_tick(ES.id, 7.0, 1, utc(2026, 10, 26, 14, 7))  # the forming 14:05 candle
+    state.apply_bar_tick(ES.id, 7.5, 1, utc(2026, 10, 26, 14, 12))  # a 14:10 candle from the stream
+    state.apply_bar_tick(ES.id, 8.0, 1, utc(2026, 10, 26, 14, 21))  # a 14:20 candle from the stream
+    assert [c["time"] for c in state.candles(ES.id)] == [ts(2026, 10, 26, 14, m) for m in (0, 5, 10, 20)]
+
+    # The gap request answers for 14:05 through 14:15, and it has no 14:10 bar.
+    added = state.set_bars(ES.id, [bar(utc(2026, 10, 26, 14, 5), c=1.1), bar(utc(2026, 10, 26, 14, 15), c=1.2)])
+    candles = state.candles(ES.id)
+    assert added == 1
+    assert [c["time"] for c in candles] == [ts(2026, 10, 26, 14, m) for m in (0, 5, 15, 20)]
+    assert candles[1] == {"time": ts(2026, 10, 26, 14, 5), "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.1, "volume": 10}
+    assert candles[-1]["close"] == 8.0  # newer than the API's answer: the stream's candle stays
+    assert state.synced_time(ES.id) == ts(2026, 10, 26, 14, 15)
+    # Older pages loaded by scrolling back do not move the "newest API bar" marker.
+    state.add_history(ES.id, [bar(utc(2026, 10, 26, 13, 55))])
+    assert state.synced_time(ES.id) == ts(2026, 10, 26, 14, 15) and state.candle_count(ES.id) == 5

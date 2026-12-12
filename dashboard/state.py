@@ -2,7 +2,7 @@
 orders, fills and chart bars.
 
 Nothing in here talks to the network. The asyncio side writes (hub callbacks, REST seeds,
-bar refreshes) and the HTTP server threads read, so every object carries one lock and every
+bar history loads) and the HTTP server threads read, so every object carries one lock and every
 public method takes it. No method calls out to another object while holding its own lock.
 
 P&L figures are an approximation built from API data. Nothing here is trading advice.
@@ -37,6 +37,8 @@ BEST_ASK_TYPES = {DOM_BEST_ASK, DOM_NEW_BEST_ASK}
 BEST_BID_TYPES = {DOM_BEST_BID, DOM_NEW_BEST_BID}
 
 MAX_STORED_CANDLES = 20_000  # per contract; also the gateway's own per-request maximum
+TRADE_FEED_SECONDS = 5.0  # a contract whose trade ticks are this recent builds candles from them, not quotes
+MAX_LIVE_GAP_SECONDS = 10 * 86_400  # a tick stamped further past the newest candle has a bad timestamp
 MAX_DEPTH_LEVELS = 100  # most levels per side a snapshot will ever return
 MAX_STORED_LEVELS = 1000  # per side; beyond this the levels farthest from the best are dropped
 MAX_TRADED_PRICES = 2000  # session volume-at-price entries kept (nearest the last trade)
@@ -340,6 +342,8 @@ class DashboardState:
         self.orders: dict[int, dict] = {}
         self.trades: dict[int, dict] = {}
         self.bars: dict[str, dict] = {}
+        self.bar_seconds: int | None = None  # the chart's bar size; live ticks need it to start a candle
+        self._trade_tick_at: dict[str, float] = {}  # newest trade tick time per contract, UTC seconds
         self.tapes: dict[str, Tape] = {}
         self.depths: dict[str, DepthBook] = {}
         self.focus_id: str | None = None
@@ -432,27 +436,46 @@ class DashboardState:
             return self.depths.setdefault(contract_id, DepthBook())
 
     def apply_quote(self, contract_id: str, quote: Quote) -> None:
-        """Quotes are partial updates: keep the last value seen for each field, then tape it."""
+        """Quotes are partial updates: keep the last value seen for each field, then tape it.
+
+        A contract that is not streaming trade ticks (every watched contract except the focus)
+        also moves its forming candle when the last price changes.
+        """
+        when = quote.last_updated or quote.timestamp
         fields = {
             "bid": quote.best_bid, "ask": quote.best_ask, "last": quote.last_price,
             "change": quote.change, "change_percent": quote.change_percent,
             "open": quote.open, "high": quote.high, "low": quote.low, "volume": quote.volume,
-            "updated": iso(quote.last_updated or quote.timestamp),
+            "updated": iso(when),
         }
         with self._lock:
             merged = self.quotes.setdefault(contract_id, {})
+            previous_last = merged.get("last")
             for key, value in fields.items():
                 if value is not None:
                     merged[key] = value
+            traded_at = self._trade_tick_at.get(contract_id)
         self._tape(contract_id).add_quote(contract_id, quote)
+        last = quote.last_price
+        if last is None or previous_last is None or last == previous_last:
+            return  # the first quote is only a starting point; an unchanged last price is not a trade
+        if traded_at is not None and when is not None and abs(when.timestamp() - traded_at) < TRADE_FEED_SECONDS:
+            return  # trade ticks are arriving for this contract and are the better source
+        self.apply_bar_tick(contract_id, last, 0.0, when, late_ok=True)
 
     def apply_trades(self, contract_id: str, trades: list[MarketTrade]) -> None:
-        """Trade ticks go on the tape and move the depth ladder's last trade marker."""
+        """Trade ticks go on the tape, move the depth ladder's last trade marker and build the candles."""
         if not trades:
             return
         self._tape(contract_id).add_trades(contract_id, trades)
         last = trades[-1]
         self._depth(contract_id).set_last(last.price, last.volume)
+        for tick in trades:
+            self.apply_bar_tick(contract_id, tick.price, tick.volume, tick.timestamp)
+        stamps = [tick.timestamp.timestamp() for tick in trades if tick.timestamp is not None]
+        if stamps:
+            with self._lock:
+                self._trade_tick_at[contract_id] = max(stamps)
 
     def apply_depth(self, contract_id: str, entries: list[DepthEntry]) -> None:
         self._depth(contract_id).apply(entries)
@@ -560,46 +583,123 @@ class DashboardState:
 
     # -- chart bars and connections -------------------------------------------------
 
-    def set_bars(self, contract_id: str, bars: list[Bar]) -> int:
-        """Merge a fresh window of bars into the stored candles.
+    def set_bar_seconds(self, seconds: int) -> None:
+        """The chart's bar size in seconds. Change it together with ``clear_bars``."""
+        with self._lock:
+            self.bar_seconds = int(seconds)
 
-        A bar at a time already stored replaces it (the partial bar fills in), new times are
-        added, older candles loaded earlier stay. Only the newest ``MAX_STORED_CANDLES`` are
-        kept. Returns how many new candle times were added; the version always goes up.
+    def set_bars(self, contract_id: str, bars: list[Bar]) -> int:
+        """Merge a window of bars from the API (the history load, or the gap after a reconnect).
+
+        The API's answer is the truth for the span of time it covers: stored candles in that
+        span are replaced, including any built from the stream, and candles outside it stay.
+        From here on ``apply_bar_tick`` keeps the newest candle current. Only the newest
+        ``MAX_STORED_CANDLES`` are kept. Returns how many new candle times were added; the
+        version always goes up.
         """
-        return self._merge_bars(contract_id, bars)
+        return self._merge_bars(contract_id, bars, loaded=True)
 
     def add_history(self, contract_id: str, bars: list[Bar]) -> int:
         """Merge older bars loaded on demand (same rules as ``set_bars``)."""
-        return self._merge_bars(contract_id, bars)
+        return self._merge_bars(contract_id, bars, loaded=False)
 
-    def _merge_bars(self, contract_id: str, bars: list[Bar]) -> int:
+    def _merge_bars(self, contract_id: str, bars: list[Bar], loaded: bool) -> int:
         fresh = candle_series(bars)
         with self._lock:
             stored = self.bars.get(contract_id)
             by_time: dict[int, dict] = dict(stored["by_time"]) if stored else {}
-            added = 0
+            added = sum(1 for candle in fresh if candle["time"] not in by_time)
+            if fresh:
+                first, last = fresh[0]["time"], fresh[-1]["time"]
+                for t in [t for t in by_time if first <= t <= last]:
+                    del by_time[t]
             for candle in fresh:
-                if candle["time"] not in by_time:
-                    added += 1
                 by_time[candle["time"]] = candle
             times = sorted(by_time)
             if len(times) > MAX_STORED_CANDLES:
                 for t in times[:-MAX_STORED_CANDLES]:
                     del by_time[t]
                 times = times[-MAX_STORED_CANDLES:]
+            synced = stored["synced"] if stored else None
+            if loaded and fresh:
+                synced = fresh[-1]["time"]
             self.bars[contract_id] = {
                 "version": (stored["version"] if stored else 0) + 1,
                 "candles": [by_time[t] for t in times],
                 "by_time": by_time,
+                "loaded": loaded or bool(stored and stored["loaded"]),
+                "synced": synced,
             }
             return added
 
     def clear_bars(self) -> None:
-        """Forget every stored candle (the timeframe changed). Versions keep counting up."""
+        """Forget every stored candle (the bar size changed, or a replay started over). Versions
+        keep counting up, and live ticks are ignored again until ``set_bars`` loads history."""
         with self._lock:
             for contract_id, stored in list(self.bars.items()):
-                self.bars[contract_id] = {"version": stored["version"] + 1, "candles": [], "by_time": {}}
+                self.bars[contract_id] = {"version": stored["version"] + 1, "candles": [], "by_time": {},
+                                          "loaded": False, "synced": None}
+
+    def bars_loaded(self, contract_id: str) -> bool:
+        """True once ``set_bars`` has merged a window for the current bar size."""
+        with self._lock:
+            stored = self.bars.get(contract_id)
+            return bool(stored and stored["loaded"])
+
+    def synced_time(self, contract_id: str) -> int | None:
+        """Time of the newest candle the API itself has sent (later candles came from the stream)."""
+        with self._lock:
+            stored = self.bars.get(contract_id)
+            return stored["synced"] if stored else None
+
+    def apply_bar_tick(self, contract_id: str, price: object, volume: object = 0.0,
+                       when: datetime | None = None, late_ok: bool = False) -> bool:
+        """Fold one live price into the stored candles. This is how the chart stays current
+        without asking the API for history again.
+
+        The tick updates the newest candle (high, low, close, volume) or, once its time passes
+        the end of that candle, starts the next one. New candles continue the grid of the bars
+        the API sent, so they line up with what a later history request returns. A tick with no
+        time, or (``late_ok``) one stamped before the newest candle, counts toward the newest
+        candle. Any other tick older than the newest candle is dropped: closed bars are never
+        changed from the stream. Nothing happens until ``set_bars`` has loaded history. Returns
+        True when a candle changed; the version goes up only when a new candle starts.
+        """
+        px = _number(price)
+        if px is None:
+            return False
+        size = max(_number(volume) or 0.0, 0.0)
+        with self._lock:
+            stored = self.bars.get(contract_id)
+            seconds = self.bar_seconds
+            if stored is None or not stored["loaded"] or not seconds:
+                return False
+            candles = stored["candles"]
+            newest = candles[-1]["time"] if candles else None
+            bucket = newest
+            if when is not None:
+                stamp = int(when.timestamp())
+                bucket = stamp - stamp % seconds if newest is None else newest + (stamp - newest) // seconds * seconds
+                if newest is not None and (bucket - newest > MAX_LIVE_GAP_SECONDS or (late_ok and bucket < newest)):
+                    bucket = newest
+            if bucket is None:
+                return False  # no candle to update and no time to start one
+            if newest is not None and bucket < newest:
+                return False
+            if bucket != newest:
+                candle = {"time": bucket, "open": px, "high": px, "low": px, "close": px, "volume": size}
+                stored["by_time"][bucket] = candle
+                candles.append(candle)
+                if len(candles) > MAX_STORED_CANDLES:
+                    del stored["by_time"][candles.pop(0)["time"]]
+                stored["version"] += 1
+                return True
+            candle = candles[-1]
+            candle["high"] = px if candle.get("high") is None else max(candle["high"], px)
+            candle["low"] = px if candle.get("low") is None else min(candle["low"], px)
+            candle["close"] = px
+            candle["volume"] = (candle.get("volume") or 0.0) + size
+            return True
 
     def candles(self, contract_id: str, after: int | None = None) -> list[dict] | None:
         """Stored candles oldest first, or only those at/after ``after`` (UTC seconds)."""
@@ -667,6 +767,11 @@ class DashboardState:
             realized = sum(t["pnl"] or 0.0 for t in self.trades.values())
             costs = sum(t["fees"] for t in self.trades.values())
             trades = sorted(self.trades.values(), key=lambda t: (t["time"] or "", t["id"]), reverse=True)
+            # The focused contract's newest candle, so the page can follow it between bar loads.
+            focus_bars = self.bars.get(self.focus_id) if self.focus_id else None
+            focus_bar = None
+            if focus_bars and focus_bars["candles"] and self.bar_seconds:
+                focus_bar = {"contract_id": self.focus_id, "bar_seconds": self.bar_seconds, **focus_bars["candles"][-1]}
             return {
                 "generated_at": now_iso(),
                 "since": self.since.isoformat(),
@@ -691,4 +796,5 @@ class DashboardState:
                     "pending_prices": pending,
                 },
                 "bars_versions": {cid: b["version"] for cid, b in self.bars.items()},
+                "focus_bar": focus_bar,
             }

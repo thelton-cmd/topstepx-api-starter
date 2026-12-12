@@ -2,9 +2,14 @@
 
 Downloads past price bars (open, high, low, close, volume) for one
 contract: the last 2 hours of 5-minute bars, times in UTC. Read-only.
-Price history has its own limit: 50 requests every 30 seconds (everything
-else: 200 every 60 seconds), and at most 20,000 bars per request. Go over
-and the kit waits and retries for you, but don't ask in a tight loop.
+
+History is for the past: ask for it once, then keep it current from the
+live stream (examples 04 and 05) instead of asking again every few seconds.
+Repeated history requests are the costly kind for the API, and they have
+their own limit: 50 requests every 30 seconds (everything else: 200 every
+60 seconds), at most 20,000 bars per request. The local dashboard shows the
+pattern: one request per contract, then candles built from live trades and
+quotes (DashboardState.apply_bar_tick in dashboard/state.py).
 
     python examples/03_historical_bars.py                      # choose an active "ES" match
     python examples/03_historical_bars.py CON.F.US.EP.Z26      # specific contract

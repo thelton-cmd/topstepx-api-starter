@@ -4,7 +4,7 @@
 // lines on a chart, nothing more.
 
 const STORAGE_KEY = "dashboard.chart";
-const REFRESH_MS = 5000;              // full reload of /api/bars for the focus contract
+const REFRESH_MS = 5000;              // re-read the tail of /api/bars from this dashboard's own server (volume, indicators)
 const MIN_STATE_RELOAD_MS = 1500;     // throttle reloads triggered by snapshots (e.g. no bars yet -> 404)
 const EMA_COLORS = ["#f5b041", "#5dade2", "#af7ac5", "#f1948a", "#82e0aa", "#f7dc6f", "#85c1e9", "#d7bde2"];
 const VWAP_COLOR = "#c8d6e5";
@@ -478,7 +478,7 @@ export function mountChart(rootEl, api) {
   let contract = null;       // contract whose bars are on screen
   let version = null;        // bars version from the last /api/bars response
   let barSeconds = 60;
-  let candles = [];          // what is drawn right now (oldest first); nudging appends to it
+  let candles = [];          // what is drawn right now (oldest first); followLiveBar keeps its end current
   let volumeRows = [];
   let indicatorData = { ema: {}, vwap: [], supertrend: [] };
   let lastCandle = null;
@@ -679,9 +679,9 @@ export function mountChart(rootEl, api) {
 
     if (rows.length) {
       const newest = rows[rows.length - 1].time;
-      // Keep bars the page started itself from live quotes when they are newer than the server's copy.
-      const nudged = candles.filter((c) => c.time > newest && c.time >= serverLastTime);
-      candles = mergeTail(candles, rows).concat(nudged);
+      // Keep a candle a newer snapshot already added (followLiveBar) if this answer was built before it.
+      const ahead = candles.filter((c) => c.time > newest && c.time >= serverLastTime);
+      candles = mergeTail(candles, rows).concat(ahead);
       serverLastTime = newest;
       candleSeries.setData(candles);
     }
@@ -1362,22 +1362,23 @@ export function mountChart(rootEl, api) {
     }
   }
 
-  // Between loads, move the newest candle with the live last price (or start a new one).
-  function nudgeLastCandle(quote) {
-    if (!lastCandle || !quote || quote.last == null) return;
-    const last = Number(quote.last);
-    if (!Number.isFinite(last)) return;
-    const now = Math.floor(Date.now() / 1000);
-    const bucket = now - (now % barSeconds);
-    if (bucket > lastCandle.time) {
-      lastCandle = { time: bucket, open: last, high: last, low: last, close: last };
+  // Between loads, follow the newest candle the server is building from the live stream
+  // (snapshot.focus_bar). The page never invents a candle of its own.
+  function followLiveBar(bar) {
+    if (!lastCandle || !bar || bar.contract_id !== contract || Number(bar.bar_seconds) !== barSeconds) return;
+    const next = { time: Number(bar.time), volume: bar.volume };
+    for (const key of ["open", "high", "low", "close"]) {
+      next[key] = Number(bar[key]);
+      if (bar[key] == null || !Number.isFinite(next[key])) return;
+    }
+    if (!Number.isFinite(next.time) || next.time < lastCandle.time) return;
+    if (next.time > lastCandle.time) {
+      lastCandle = next;
       candles.push(lastCandle);
     } else {
-      lastCandle.close = last;
-      lastCandle.high = Math.max(lastCandle.high, last);
-      lastCandle.low = Math.min(lastCandle.low, last);
+      Object.assign(lastCandle, next);
     }
-    candleSeries.update(lastCandle);
+    candleSeries.update({ time: lastCandle.time, open: lastCandle.open, high: lastCandle.high, low: lastCandle.low, close: lastCandle.close });
   }
 
   // -- controls --------------------------------------------------------------------
@@ -1539,11 +1540,8 @@ export function mountChart(rootEl, api) {
     }
     const known = (s.bars_versions || {})[focus];
     const stale = focus !== contract || (known != null && known !== version);
-    if (stale) {
-      if (Date.now() - lastLoadAt >= MIN_STATE_RELOAD_MS) load();
-    } else {
-      nudgeLastCandle((s.quotes || {})[focus]);
-    }
+    followLiveBar(s.focus_bar);
+    if (stale && Date.now() - lastLoadAt >= MIN_STATE_RELOAD_MS) load();
   });
   renderPluginRows();
   refreshPluginList();

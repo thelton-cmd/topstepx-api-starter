@@ -157,7 +157,7 @@ def test_cli_record_replay_speed_and_loop_flags(tmp_path):
 def test_startup_lines_name_the_mode_and_stay_ascii(dash, tmp_path):
     session = dash.session
     session.watch_ids = [ES]
-    session.args = Namespace(unit="minute", unit_number=5, bars=300, refresh=60.0, refresh_focus=5.0,
+    session.args = Namespace(unit="minute", unit_number=5, bars=300,
                              replay="rec.ndjson", speed=5.0, replay_loop=True, record=None)
     session.replay = object()
     out = io.StringIO()
@@ -180,7 +180,7 @@ def test_startup_lines_name_the_mode_and_stay_ascii(dash, tmp_path):
 
 
 def session_args(**extra):
-    base = dict(unit="minute", unit_number=5, bars=300, refresh=60.0, refresh_focus=5.0, watch=["ES", "NQ"],
+    base = dict(unit="minute", unit_number=5, bars=300, watch=["ES", "NQ"],
                 since=None, account_id=None, features="none", replay=None, record=None, speed=1.0, replay_loop=False)
     base.update(extra)
     return Namespace(**base)
@@ -207,6 +207,29 @@ def test_session_replay_runs_offline_and_blocks_orders_even_with_features_none(t
     assert snapshot["quotes"][ES]["last"] is not None and snapshot["focus"] == ES
     assert any(s.startswith("market SubscribeContractQuotes") for s in status["subscriptions"])
     assert feature.order_entry_blocked(session) == "Replay mode: order entry is disabled."
+
+
+def test_session_replay_builds_candles_from_the_stream_and_starts_them_over_on_rewind(tmp_path):
+    path = write_recording(tmp_path / "rec.ndjson")
+    session = app.Session(session_args(replay=str(path)))
+    session.replay.pause()  # the test moves the clock itself
+
+    async def go():
+        await session.start()
+        assert await session.load_due_bars() == 1  # the one recorded history load
+        loaded = session.state.candles(ES)
+        await session.replay.seek(12.0)  # quotes at 1 s (starting point), 4 s and 10 s
+        live = session.state.candles(ES)
+        assert await session.load_due_bars() == 0  # nothing asks for bars again while the stream plays
+        await session.replay.seek(2.0)  # backwards: the stream starts over, so the candles do too
+        rewound = session.state.candles(ES)
+        await session.stop()
+        return loaded, live, rewound
+
+    loaded, live, rewound = asyncio.run(go())
+    assert [c["time"] for c in loaded] == [int(START.timestamp())] and loaded[-1]["close"] == 100.0
+    assert live[-1]["close"] == 101.0 and [c["time"] for c in live] == [c["time"] for c in loaded]
+    assert rewound == loaded
 
 
 def test_session_record_observes_both_hubs_and_the_client(tmp_path, monkeypatch):

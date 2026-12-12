@@ -1,8 +1,8 @@
 # API calls ("Show me the API call")
 
-Every panel on the dashboard is built from TopstepX API calls: the chart from
-`History/retrieveBars`, the account list from `Account/search`, the quotes, depth and tape from
-the SignalR market hub, and your orders and fills from the user hub. The **API calls** panel shows
+Every panel on the dashboard is built from TopstepX API calls: the chart's history from one
+`History/retrieveBars` request per contract and its live candles from the SignalR market hub, the
+account list from `Account/search`, the quotes, depth and tape from the market hub, and your orders and fills from the user hub. The **API calls** panel shows
 those calls as they happen, so any click on the page can become a lesson in how the API works.
 
 This feature is for learning the API mechanics. It only observes: it never sends, changes or

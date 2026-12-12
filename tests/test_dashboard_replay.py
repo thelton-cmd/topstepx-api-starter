@@ -370,6 +370,27 @@ def test_seek_forward_and_backward_keeps_state_consistent():
     assert rig.driver.position == 1.5 and rig.driver.index == 1
 
 
+def test_rewind_awaits_the_reload_hook_before_replaying_again():
+    rig = Rig(loop=True, playing=True)
+    seen: list[tuple[float, int]] = []
+
+    async def reload():
+        seen.append((rig.driver.position, rig.driver.index))   # at the very start, before any event is replayed
+
+    rig.driver.on_rewind = reload
+
+    async def go():
+        await rig.driver.seek(5.0)
+        await rig.driver.seek(11.0)                          # forwards: nothing to start over
+        assert seen == []
+        await rig.driver.seek(1.5)                           # backwards
+        assert seen == [(0.0, 0)] and rig.driver.index == 1
+        await rig.driver.advance(1000.0)                     # past the end with loop on: starts over
+        return list(seen)
+
+    assert run(go()) == [(0.0, 0), (0.0, 0)]
+
+
 def test_rewind_keeps_the_tape_sequence_rising():
     rig = Rig()
 

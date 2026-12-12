@@ -140,6 +140,10 @@ class TopstepXClient:
     ) -> list[Bar]:
         """Fetch historical bars.
 
+        Use this to load the past once (and older pages on demand). To keep bars
+        current, build them from ``MarketHub`` trades and quotes instead of calling
+        this in a loop; ``dashboard/state.py`` (``apply_bar_tick``) shows how.
+
         Rate limit: /History/retrieveBars allows 50 requests per 30 seconds
         (all other endpoints: 200 per 60s); ApiHttp automatically backs off
         and retries on HTTP 429. The API returns at most 20,000 bars per

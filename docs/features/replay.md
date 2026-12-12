@@ -40,11 +40,12 @@ still logs in at startup). It is not advice about anything.
   Pause, speed buttons (1x 2x 5x 10x 20x), a position slider (drag to seek), the position and
   length, and Step while paused.
 - Seeking backwards starts again from the beginning and fast-forwards without pacing, so the
-  ladder, tape, positions, orders and fills match that moment. The chart grows with the replayed
-  clock, but only at the bar size the recording was made with (change bar size later and the page
-  says no bars were recorded for it).
+  ladder, tape, positions, orders and fills match that moment. The chart starts from the recorded
+  history and grows from the replayed trades and quotes, the same way the live chart is built, but
+  only at the bar size the recording was made with (change bar size later and the page says no
+  bars were recorded for it).
 - Depth and trades exist only for the contract that was focused while recording; other contracts
-  have quotes. Positions, orders and fills come from the recorded events and the recorded starting
+  have quotes, so their replayed candles show price without volume. Positions, orders and fills come from the recorded events and the recorded starting
   snapshot, never from your live account.
 
 ## Routes

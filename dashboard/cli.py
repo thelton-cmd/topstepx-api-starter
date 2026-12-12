@@ -30,8 +30,9 @@ from . import VERSION, app
 from .server import UNIT_SECONDS
 
 
-# Watched by default: the four most traded CME futures and their micro contracts. Symbols resolve
-# to the current front-month contract at startup; pass --watch to choose your own list.
+# Watched by default: a sample list so the page has something to show, not a suggestion of what
+# to trade. Symbols resolve to the current front-month contract at startup; pass --watch to choose
+# your own list.
 DEFAULT_WATCH = ("ES", "NQ", "GC", "CL", "MES", "MNQ", "MGC", "MCL")
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -42,17 +43,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--account-id", type=int, help="account to show first (default: first Practice Account)")
     parser.add_argument("--watch", nargs="+", default=list(DEFAULT_WATCH), metavar="CONTRACT",
-                        help="symbols or exact contract IDs to quote and chart (default: ES)")
+                        help="symbols or exact contract IDs to quote and chart "
+                             "(default: " + " ".join(DEFAULT_WATCH) + ")")
     parser.add_argument("--unit", choices=list(UNIT_SECONDS), default="minute", help="chart bar unit (default: minute)")
     parser.add_argument("--unit-number", type=int, default=5, help="units per chart bar (default: 5)")
     parser.add_argument("--features", default="all", metavar="LIST",
                         help="feature modules to load from dashboard/features: all (default), none, or a,b,c")
     parser.add_argument("--bars", type=int, default=1500,
                         help="chart bars per contract, 1-5000 (default: 1500; the page can change bar size and history)")
-    parser.add_argument("--refresh", type=float, default=60.0,
-                        help="seconds between chart refreshes for non-focused contracts (default: 60)")
-    parser.add_argument("--refresh-focus", type=float, default=5.0,
-                        help="seconds between chart refreshes for the focused contract (default: 5)")
     parser.add_argument("--since", help="count today's fills from this UTC date, YYYY-MM-DD (default: today)")
     parser.add_argument("--port", type=int, default=8765, help="local port to serve on (default: 8765, 0 = any free port)")
     parser.add_argument("--no-open", action="store_true", help="do not open a browser automatically")
@@ -69,10 +67,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--unit-number must be greater than zero")
     if not 1 <= args.bars <= 5000:
         parser.error("--bars must be between 1 and 5000")
-    if args.refresh < 10:
-        parser.error("--refresh must be at least 10 seconds (History/retrieveBars allows 50 requests per 30s)")
-    if args.refresh_focus < 2:
-        parser.error("--refresh-focus must be at least 2 seconds (History/retrieveBars allows 50 requests per 30s)")
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
     if args.seconds is not None and args.seconds <= 0:
@@ -109,8 +103,7 @@ def print_startup(session: "app.Session", url: str) -> None:
 
     print(f"Dashboard for account {account.get('id', '-')} ({account.get('name', '-')}) -> {url}")
     print(f"Watching: {watched}")
-    print(f"Chart: {bar_label} x {args.bars} bars; focus refreshed every {args.refresh_focus:.0f}s, "
-          f"others every {args.refresh:.0f}s")
+    print(f"Chart: {bar_label} x {args.bars} bars of history, loaded once; live candles come from the stream")
     if getattr(session, "replay", None) is not None:
         loop = ", looping" if args.replay_loop else ""
         print(f"Mode: REPLAY of {args.replay} at {args.speed:g}x{loop}. Offline; order entry disabled.")

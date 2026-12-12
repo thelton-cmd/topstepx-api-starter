@@ -44,12 +44,13 @@ dashboard/
   __init__.py          exports VERSION only
   __main__.py          python -m dashboard  -> cli.main()
   cli.py               argparse + asyncio.run(app.run(args)); the error safety net
-  app.py               Session: client, hubs, state, account/focus switching, refresh loops
+  app.py               Session: client, hubs, state, account/focus switching, bar history loader
   state.py             DashboardState (+ DepthBook, Tape): pure bookkeeping, thread-safe
   indicators.py        ema / vwap / supertrend / atr, pure functions on candle dicts
   orders.py            OrderTicket validation, preflight summary, practice-only guard, send
   server.py            ThreadingHTTPServer, routes, token check, static files
-  static/index.html    page shell (no inline JS besides reading the token meta tag)
+  static/index.html    page shell (no inline script blocks; one `onerror` attribute loads the CDN
+                       copy of the chart library, with SRI, if the vendored file is missing)
   static/style.css
   static/app.js        polling loop, header, account dropdown, tiles, tables, module wiring
   static/chart.js      Lightweight Charts + indicator overlays + settings UI
@@ -64,7 +65,7 @@ tests/test_dashboard_server.py
 
 ## Threading model
 
-- The asyncio event loop (main thread) runs both hubs and the refresh loops and is the only
+- The asyncio event loop (main thread) runs both hubs and the bar history loader and is the only
   thing that calls `await hub.*`.
 - `ThreadingHTTPServer` handles requests on worker threads. Handlers read `state` (it locks
   internally), call REST on `client` directly (httpx + TokenManager are thread-safe), and
@@ -116,8 +117,8 @@ class DashboardState:
     def contract(self, contract_id) -> dict | None
     def contract_ids(self) -> list[str]
     def position_contract_ids(self) -> list[str]
-    def apply_quote(self, contract_id, quote: Quote) -> None     # merge + tape
-    def apply_trades(self, contract_id, trades: list[MarketTrade]) -> None  # tape + depth last
+    def apply_quote(self, contract_id, quote: Quote) -> None     # merge + tape; moves the candle when no trade ticks are flowing
+    def apply_trades(self, contract_id, trades: list[MarketTrade]) -> None  # tape + depth last + candles (apply_bar_tick)
     def apply_depth(self, contract_id, entries: list[DepthEntry]) -> None
     def depth(self, contract_id, levels=20) -> dict | None
     def tape_since(self, contract_id, seq: int) -> tuple[list[dict], int]
@@ -127,14 +128,23 @@ class DashboardState:
     def apply_order(self, payload) -> None
     def apply_trade(self, payload) -> None
     # bars
-    def set_bars(self, contract_id, bars: list[Bar]) -> int       # MERGES a window into the stored candles; returns new times added
+    def set_bar_seconds(self, seconds: int) -> None               # the chart's bar size; live ticks need it to start a candle
+    def set_bars(self, contract_id, bars: list[Bar]) -> int       # MERGES an API window: it replaces the stored candles in the span it covers; returns new times added
     def add_history(self, contract_id, bars: list[Bar]) -> int    # same merge, for older pages loaded on demand
-    def clear_bars(self) -> None                                  # timeframe changed: drop every candle, versions keep rising
+    def clear_bars(self) -> None                                  # bar size changed / replay rewound: drop every candle, versions keep rising
+    def apply_bar_tick(self, contract_id, price, volume=0.0, when=None, late_ok=False) -> bool
+                                                                  # one live price: update the newest candle or start the next one
+    def bars_loaded(self, contract_id) -> bool                    # set_bars has run for this bar size (ticks are ignored before)
+    def synced_time(self, contract_id) -> int | None              # newest candle time the API itself sent
     def candles(self, contract_id, after: int | None = None) -> list[dict] | None  # oldest first; after = UTC seconds, inclusive
     def candle_count(self, contract_id) -> int
     def oldest_time(self, contract_id) -> int | None
     def bars_version(self, contract_id) -> int
-# MAX_STORED_CANDLES = 20_000 per contract: the newest are kept. An empty refresh keeps what is stored.
+# MAX_STORED_CANDLES = 20_000 per contract: the newest are kept. An empty API answer keeps what is stored.
+# Live candles: History/retrieveBars is the source for the past only. After set_bars, trade ticks
+# (the focus contract) and last-price changes in quotes (every other contract) keep the newest candle
+# current and start new ones on the grid of the API's bars. The version rises when a candle is added,
+# not on every tick; the page follows the forming candle through snapshot["focus_bar"].
     # misc
     def set_connection(self, hub: str, ok: bool) ; def set_error(self, message: str | None)
     def snapshot(self) -> dict
@@ -156,7 +166,8 @@ class DashboardState:
   "orders": [{"id","contract_id","status","type","side","size","filled","limit_price","stop_price","created"}],
   "trades": [{"id","time","contract_id","side","size","price","pnl","fees"}]  newest first, max 100,
   "totals": {"realized","costs","unrealized","total","open_contracts","fills","pending_prices":[...]},
-  "bars_versions": {contract_id: int}
+  "bars_versions": {contract_id: int},
+  "focus_bar": {"contract_id","bar_seconds","time","open","high","low","close","volume"} | null   // the focus contract's newest candle
 }
 ```
 
@@ -241,8 +252,14 @@ class Session:
     async def set_focus(self, contract_id: str) -> None       # subscribe depth+trades for focus, unsubscribe previous
     async def add_watch(self, text: str) -> str               # resolve symbol/ID via choose_active_contract, subscribe quotes, return id
     def call_async(self, coro, timeout=15.0)                  # from server threads
-    async def refresh_bars_forever(self) -> None              # focus contract every args.refresh_focus (5s),
-                                                              # others every args.refresh (60s); include_partial_bar=True
+    async def load_bars(self, contract_id: str) -> bool       # ONE History/retrieveBars request: the whole window the first
+                                                              # time, afterwards only the bars since the newest API bar
+    async def load_due_bars(self) -> int                      # every contract with no history yet (startup, new watch, new
+                                                              # position, new bar size) or marked for a gap fill (market-hub
+                                                              # reconnect, becoming the focus); failures wait 5 s doubling to 60 s
+    async def keep_bars_loaded(self) -> None                  # load_due_bars once a second. It never polls: a pass with
+                                                              # nothing due makes no request. Candles come from the stream.
+    async def reload_bars(self) -> None                       # replay rewind (ReplayDriver.on_rewind): clear and load again
 async def run(args) -> None                                   # build Session, start, serve, wait, stop
 ```
 
@@ -294,11 +311,11 @@ bodies over 64 KB; `/api/orders*` and `/api/positions/close` also return 403 unl
 bodies. `log_message` stays silent except for 5xx.
 
 `cli.py` arguments: `--account-id`, `--watch` (nargs +, default `cli.DEFAULT_WATCH`: ES NQ GC CL MES MNQ MGC MCL), `--unit`, `--unit-number`,
-`--bars` (default 1500), `--refresh` (60), `--refresh-focus` (5), `--since`, `--port` (8765),
+`--bars` (default 1500), `--since`, `--port` (8765),
 `--no-open`, `--seconds`, `--record PATH`, `--replay PATH`, `--speed N` (above 0, default 1; needs `--replay`),
 `--replay-loop` (needs `--replay`); `--record` with `--replay` is an error, and `--record` will not overwrite
 a file. Same validation as the v1 tool. `--unit/--unit-number/--bars` only set
-the starting timeframe: `Session.timeframe` is what `refresh_bars` uses, and `POST /api/timeframe`
+the starting timeframe: `Session.timeframe` is what `load_bars` uses, and `POST /api/timeframe`
 (`Session.set_timeframe`, validated by `app.parse_timeframe`) changes it while running. On start print the URL, watched contracts,
 and "Order entry: enabled for Practice Accounts only" / "disabled (no Practice Account)".
 
@@ -330,10 +347,12 @@ Module responsibilities:
 
 - `chart.js` `mountChart(rootEl, api)`: contract select (watched contracts; changing it calls
   `api.setFocus`), indicator controls (EMA periods text like `9,21`, VWAP checkbox, Supertrend
-  period + multiplier, saved in localStorage), polls `/api/bars` for the focus contract every
-  5 s and whenever the bars version changes, draws candles + volume + overlays (EMA lines,
-  VWAP line, Supertrend as a line colored by direction via per-point `color`), nudges the last
-  candle with each quote between refreshes. Exposes nothing else.
+  period + multiplier, saved in localStorage), reads `/api/bars` for the focus contract from this
+  dashboard's own server every 5 s and whenever the bars version changes (that route answers from
+  memory; it never calls the TopstepX API), draws candles + volume + overlays (EMA lines,
+  VWAP line, Supertrend as a line colored by direction via per-point `color`), and between loads
+  follows `snapshot.focus_bar`, the candle the server builds from the live stream. The page never
+  invents a candle of its own. Exposes nothing else.
 - `chart.js` keeps the indicator settings behind an "Indicators" button (a panel under the
   toolbar, like TradingView's): EMA on/off + periods, VWAP on/off, Supertrend on/off + period +
   multiplier, and "Reset to defaults". Settings live in `localStorage` (`dashboard.chart`, with
@@ -451,7 +470,8 @@ optionally, a page module in `dashboard/static/features/`. Features are discover
   server caps it at 64 MB); used by the Pine converter for long scripts.
 - `order_entry_blocked(session) -> str | None`: a reason string makes every order route answer
   403 with it and `/api/state` report `order_entry_allowed: false` plus `order_entry_block`
-  (used by user-set guards and replay mode). A failing hook never blocks.
+  (used by user-set guards and replay mode). A hook that raises fails closed: new orders are
+  refused, while cancel, close and flatten stay available.
 - `GET /api/features` lists `{name, title, description, js, css, order}` for the page.
 - Kit hooks for observers: `client._http.add_observer(fn)` sees every REST call
   (`{time, path, request, status, response, error, duration_ms}`; never the token);
@@ -512,7 +532,7 @@ normalise everything for the page. `indicators_ext/sma.py` is the reference exam
   fill events from the user hub, and the trader's own guard (`max_daily_loss` against
   `totals.total`, `max_contracts` against `totals.open_contracts`) exposed through
   `order_entry_blocked()`; the pause stands until the trader clears it. Events ring (200) polled
-  with `GET /api/alerts/events?after`. Settings persist in `%LOCALAPPDATA%	opstepxlerts.json`
+  with `GET /api/alerts/events?after`. Settings persist in `%LOCALAPPDATA%\topstepx\alerts.json`
   (`TOPSTEPX_ALERTS_FILE` overrides). Page: Alerts panel, dotted alert lines on the chart via
   `api.chart`, Alt+click to add, toasts/sound/desktop notifications, a banner while paused.
 - `recipes` (`features/recipes.py`, `static/features/recipes.js` + `.css`, ORDER 90, read-only):

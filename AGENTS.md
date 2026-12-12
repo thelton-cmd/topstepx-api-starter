@@ -7,7 +7,8 @@ are welcome to read it too. `README.md` is the human-facing tour.
 
 A Python starter kit for the TopstepX API (the ProjectX Gateway): a small package (`topstepx/`)
 that handles auth, REST, and real-time SignalR streams, plus numbered, runnable examples
-(`examples/00`–`10`). The person you are helping is often new to APIs, Python, or the terminal,
+(`examples/00`–`10`). It is unofficial: not a Topstep product, and not supported or endorsed by
+Topstep. Never describe it to the user as official. The person you are helping is often new to APIs, Python, or the terminal,
 so explain each step in plain language and do the typing for them wherever the rules below allow.
 
 ## Ground rules (follow these on every task)
@@ -121,7 +122,7 @@ package lives in `dashboard/`; `dashboard/ARCHITECTURE.md` is the module contrac
 | `04_stream_quotes.py [CONTRACT]` | Streams live quotes | no, runs until Ctrl+C |
 | `05_stream_depth.py [CONTRACT]` | Streams market depth + trade ticks | no, runs until Ctrl+C |
 | `06_user_events.py [--account-id ID]` | Streams the user's own account/order/position/trade events (Practice Account) | no, runs until Ctrl+C |
-| `07_place_order_demo.py --account-id … --contract-id … --side … --type … --size …` | **Sends a real order** to a Practice Account after a typed "yes". Only when the user asks. | waits for input |
+| `07_place_order_demo.py --account-id … --contract-id … --side … --type … --size …` | **Sends a real order** to a Practice Account after a typed "yes". Only when the user asks. | the user must run it in their own terminal; run by an agent it exits with "Cannot continue: Sending an order needs you to type the confirmation yourself in a terminal". Give the user the exact command. |
 | `08_chart_bars.py [CONTRACT] [--unit U --unit-number N --bars B --no-open]` | Writes `charts/*.html` (TradingView Lightweight Charts) and opens it | yes |
 | `09_trade_journal.py [--account-id ID --days N]` | Writes `journal/*.csv` + prints a per-day summary | yes |
 | `10_risk_monitor.py [--account-id ID --max-loss X --max-contracts N --seconds S]` | Read-only live P&L/position monitor with the user's alert limits | no, unless `--seconds` |
@@ -158,10 +159,17 @@ models.py, enums.py, exceptions.py are shared leaves
   field (examples 04 and 10). Reconnects re-subscribe automatically, and a callback exception is
   logged without killing the stream. `UserHub` callbacks receive the raw payload dict, which may
   be wrapped as `{"action": ..., "data": {...}}` (see `unwrap()` in example 10).
+- **History once, then the stream.** Never poll `History/retrieveBars` to keep bars current:
+  repeated history requests are the expensive kind for the gateway and the quickest way to a 429.
+  Fetch the window once (plus older pages on demand, and the few missed bars after a reconnect),
+  then build the forming bar from `MarketHub` trades and quotes. The dashboard is the reference:
+  `Session.load_due_bars` in `dashboard/app.py` and `DashboardState.apply_bar_tick` in
+  `dashboard/state.py`.
 - **Models** are plain dataclasses with `from_api()`. Unknown fields are ignored, and the original
   payload is always kept in `.raw`.
 - **Shared example helpers** live in `examples/_safety.py`: `choose_active_contract`,
   `choose_account` (read-only tools), `choose_practice_account` (anything that can send orders),
+  `require_interactive` and `confirm_typed` (a person at a real terminal types the confirmation),
   and `require_tick_aligned`.
 
 ## API facts worth knowing
